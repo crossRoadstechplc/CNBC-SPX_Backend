@@ -101,7 +101,7 @@ If you **lend** to the bakery, you receive a fixed amount, whether business is g
 **Remember:** only use money for shares that you will not need soon. Prices can stay low for a long time.`,
   },
   {
-    key: 'learn-first-1', kind: 'explainer', level: 'first', topic: 'economics', video: '8rDsljMu8P0', terms: ['exchange', 'import', 'export'], figures: ['dollar', 'euro', 'pound'],
+    key: 'learn-first-1', kind: 'explainer', level: 'first', topic: 'economics', video: '8rDsljMu8P0', terms: ['exchange', 'import', 'export'], figures: ['dollar'],
     title: 'Why does the price of a dollar change?',
     summary: 'A currency has a price like everything else. Here is who buys, who sells and why it matters at your corner shop.',
     keyPoints: ['An exchange rate is the price of one currency in another.', 'It moves when more people want to buy or to sell.', 'A weaker currency makes imports dearer and helps exporters.'],

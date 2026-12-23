@@ -23,7 +23,9 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
-      - key: APP_URL
+      - key: APP_URL # The website. People come back here after logging in with Google.
+        value: https://admincrossroads-cnbc-spxfrontend.vercel.app
+      - key: WEB_ORIGINS # Local testing. Remove at launch.
         value: http://localhost:8081
       - key: SESSION_TRANSPORT
         value: bearer

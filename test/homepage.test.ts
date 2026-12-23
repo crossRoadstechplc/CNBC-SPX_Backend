@@ -169,7 +169,7 @@ test('samples: dry run, added twice without copies, then only they are deleted',
 
   const dry = await addSamples(server.db, { dryRun: true });
   assert.deepEqual(await snapshot(), before, 'a dry run changes nothing');
-  assert.deepEqual([dry.added, dry.fillsTodayInFive, dry.topicsWithNewFigures.length], [{ writers: 4, terms: 19, figures: 11, articles: 39 }, true, 6]);
+  assert.deepEqual([dry.added, dry.fillsTodayInFive, dry.topicsWithNewFigures.length], [{ writers: 4, terms: 19, figures: 9, articles: 39 }, true, 6]);
   assert.deepEqual(dry.videoTopics.map((v) => v.id), [known!.id]);
 
   assert.deepEqual(await addSamples(server.db), dry, 'the dry run told the truth');
@@ -177,11 +177,11 @@ test('samples: dry run, added twice without copies, then only they are deleted',
   const again = await addSamples(server.db, { now: Date.now() + 3 * 86_400_000 });
   assert.deepEqual([again.added, again.videoTopics, again.topicsWithNewFigures, again.fillsTodayInFive], [{ writers: 0, terms: 0, figures: 0, articles: 0 }, [], [], false]);
   assert.deepEqual(await snapshot(), once, 'a second run changes nothing');
-  assert.equal(once.figure_values!.length, 11 * DAYS);
+  assert.equal(once.figure_values!.length, 9 * DAYS);
   assert.equal((await server.db.query('select topic from content where id = $1', [own!.id])).rows[0].topic, 'technology');
 
   const full = await home();
-  assert.deepEqual([full.board.length, full.five.length, full.start.length, full.voices.length], [5, 5, 3, 6]);
+  assert.deepEqual([full.board.length, full.five.length, full.start.length, full.voices.length], [4, 5, 3, 6]);
   assert.ok(full.board.every((f: any) => f.isSample && f.source === 'Sample data' && f.asOf && f.changePercent !== null));
   assert.equal(new Set(full.voices.map((v: any) => v.writer.name)).size, 4);
   assert.ok(!full.five.some((f: any) => f.articleId === full.topStory.id));
@@ -196,7 +196,7 @@ test('samples: dry run, added twice without copies, then only they are deleted',
   await admin.call('PATCH', `/api/admin/articles/${real.id}`, { termIds: [sampleTerm.id, word.id], figureIds: [sampleFigure.id], writerId: full.voices[0].writer.id });
   await admin.call('PATCH', `/api/admin/articles/${full.voices[1].id}`, { isSample: false, title: 'Now real' });
   const { count } = await admin.call('GET', '/api/admin/samples');
-  assert.equal(count, 4 + 19 + 11 + 38);
+  assert.equal(count, 4 + 19 + 9 + 38);
   assert.deepEqual(await admin.call('DELETE', '/api/admin/samples'), { deleted: count });
   assert.deepEqual(await admin.call('GET', '/api/admin/samples'), { count: 0 });
   assert.deepEqual(await admin.call('DELETE', '/api/admin/samples'), { deleted: 0 });
@@ -206,7 +206,7 @@ test('samples: dry run, added twice without copies, then only they are deleted',
   const left = await home();
   assert.deepEqual([left.blocks, left.five, left.board, left.topStory.id, Boolean(left.stage)], [NAMES, [], [], real.id, true]);
   assert.deepEqual((await settings()).draft.five, []);
-  assert.deepEqual((await addSamples(server.db)).added, { writers: 4, terms: 19, figures: 11, articles: 38 }, 'and they can come back');
+  assert.deepEqual((await addSamples(server.db)).added, { writers: 4, terms: 19, figures: 9, articles: 38 }, 'and they can come back');
   await admin.call('DELETE', '/api/admin/samples');
 });
 

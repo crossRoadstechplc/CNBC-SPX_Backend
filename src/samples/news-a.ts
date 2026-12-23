@@ -63,7 +63,7 @@ She now writes the weight on a board beside the price. A shop across the road ha
 Bakers usually keep a few weeks of flour in the store room. If the next deliveries are cheaper, loaves may grow again, but history suggests that prices rise faster than they fall. Ask your own baker what a loaf weighs today, and write it down.`,
   },
   {
-    key: 'news-economics-3', kind: 'news', topic: 'economics', terms: ['import', 'workingcapital'], figures: ['dollar', 'euro'],
+    key: 'news-economics-3', kind: 'news', topic: 'economics', terms: ['import', 'workingcapital'], figures: ['dollar'],
     title: 'A repaired road cuts two days from the trip to market',
     summary: 'Traders on a rural route say that a better road changed more than travel time. It changed what they can sell.',
     keyPoints: ['Shorter trips let traders sell food that spoils quickly.', 'Drivers can make more trips with the same truck.', 'A road needs yearly repairs or the gain is lost.'],

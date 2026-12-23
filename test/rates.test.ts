@@ -277,7 +277,7 @@ for (const order of ['before', 'after'] as const) {
       await addSamples(own.pool);
       await check();
       const story = await guest.call('GET', `/api/articles/${sampleId('article-news-markets-2')}`);
-      assert.deepEqual(story.figures.map((f: any) => f.name), ['US dollar', 'Euro', 'British pound']);
+      assert.deepEqual(story.figures.map((f: any) => f.name), ['US dollar']);
       const boss = await member(site, 'Boss', { admin: true });
       await boss.call('DELETE', '/api/admin/samples');
       assert.deepEqual((await guest.call('GET', '/api/figures')).map((f: any) => [f.name, f.value]), [['US dollar', 160.997]]);

@@ -34,7 +34,7 @@ Many beginners look at prices every hour. The class is told to choose one day ea
 New investors often leave after their first loss. The trainer will meet the group again in six months and ask the same question: when do you need this money? If the answer has not changed, she says, a lower price is no reason to run.`,
   },
   {
-    key: 'news-markets-2', kind: 'news', topic: 'markets', terms: ['exchange', 'import'], figures: ['dollar', 'euro', 'pound'],
+    key: 'news-markets-2', kind: 'news', topic: 'markets', terms: ['exchange', 'import'], figures: ['dollar'],
     title: 'How a shop that sells phones lives with a moving currency',
     summary: 'The phones are priced in dollars and sold in birr. One shop owner explains how she sets prices when the rate will not stand still.',
     keyPoints: ['Imported goods cost more when the local currency weakens.', 'Buying small amounts often is safer than one large order.', 'Prices that change every day annoy customers.'],
