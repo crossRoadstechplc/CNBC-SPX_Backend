@@ -1,0 +1,32 @@
+# Render Blueprint. This file sits in the root of the backend's own repository.
+# "sync: false" means Render asks for the value in the dashboard. Never write a secret here.
+services:
+  - type: web
+    name: cnbc-spx-api
+    runtime: node
+    plan: free
+    region: ohio # Next to the Neon database (us-east-2).
+    # The Node version comes from .node-version.
+    buildCommand: npm ci --include=dev && npm run build && npm prune --omit=dev
+    # Migrations run first and are all-or-nothing; if one fails, the new version does not start.
+    # On a paid plan, move them to  preDeployCommand: npm run migrate  (the free plan has no pre-deploy step).
+    startCommand: npm run migrate && exec node dist/index.js
+    healthCheckPath: /health
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: APP_URL
+        value: http://localhost:8081
+      - key: SESSION_TRANSPORT
+        value: bearer
+      - key: TRUST_PROXY
+        value: cloudflare

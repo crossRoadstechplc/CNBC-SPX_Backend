@@ -1,0 +1,85 @@
+import express, { type ErrorRequestHandler, type Express } from 'express';
+import helmet from 'helmet';
+
+import { adminRoutes } from './admin.ts';
+import { createAuth } from './auth.ts';
+import type { Config } from './config.ts';
+import { contentRoutes } from './content.ts';
+import type { Db } from './db.ts';
+import { ApiError, toApiError } from './errors.ts';
+import { originGuard } from './http.ts';
+import { createLimits, type LimitName } from './limits.ts';
+import { createSessions } from './session.ts';
+import { createStorage, typeOf } from './storage.ts';
+
+export interface AppOptions {
+  /** For tests. */
+  limits?: Partial<Record<LimitName, number>>;
+  maxUploadBytes?: number;
+}
+
+const HEALTH_CACHE_MS = 15_000;
+
+export async function createApp(config: Config, db: Db, options: AppOptions = {}): Promise<Express> {
+  const auth = createAuth(config, db);
+  const sessions = createSessions(config, db, auth);
+  const { storage, local } = await createStorage(config);
+  const limit = createLimits(config, options.limits);
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', typeof config.trustProxy === 'number' ? config.trustProxy : false);
+  app.set('query parser', 'simple');
+  app.use(helmet());
+
+  // Open to everyone, so the answer is shared for a moment instead of querying the database for each request.
+  let health: { at: number; ok: Promise<boolean> } | null = null;
+  app.get('/health', async (_req, res) => {
+    if (!health || Date.now() - health.at > HEALTH_CACHE_MS) {
+      health = { at: Date.now(), ok: db.query('select 1').then(() => true, () => false) };
+    }
+    const ok = await health.ok;
+    if (!ok) health = null;
+    res.set('Cache-Control', 'no-store').status(ok ? 200 : 503).json({ status: ok ? 'ok' : 'database unavailable' });
+  });
+
+  app.use(originGuard(config));
+  app.use(limit('all'));
+
+  if (local) {
+    // Links are only given out for items the caller may see (see content.ts).
+    app.get('/media/:name', (req, res, next) => {
+      const file = local.resolve(req.params.name, req.query.expires, req.query.signature);
+      if (!file) return next(new ApiError('not_found', 'This video is no longer available.'));
+      res.set({ 'Content-Type': typeOf(req.params.name)!, 'Cross-Origin-Resource-Policy': 'cross-origin' });
+      res.sendFile(file, { cacheControl: false, dotfiles: 'allow', headers: { 'Cache-Control': 'private, max-age=3600' } }, (error) => {
+        // After the first byte there is nothing left to say; people skip around in videos all the time.
+        if (!error || res.headersSent) return;
+        const outOfRange = (error as { status?: number }).status === 416;
+        next(new ApiError(outOfRange ? 'invalid' : 'not_found', 'This video is no longer available.', outOfRange ? 416 : 404));
+      });
+    });
+  }
+
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  app.use('/api', sessions.routes(limit));
+  app.use('/api', contentRoutes(db, sessions, storage, limit));
+  app.use('/api/admin', adminRoutes(db, sessions, storage, options.maxUploadBytes));
+
+  app.use(() => {
+    throw new ApiError('not_found', 'Not found.');
+  });
+
+  const onError: ErrorRequestHandler = (error, req, res, next) => {
+    const safe = toApiError(error);
+    // The path, not the full address: a query can hold a sign-in code.
+    if (safe.status >= 500 && !(error instanceof ApiError)) console.error(`${req.method} ${req.path} failed:`, error);
+    if (res.headersSent) return next(error);
+    res.status(safe.status).json({ code: safe.code, message: safe.message });
+  };
+  app.use(onError);
+  return app;
+}

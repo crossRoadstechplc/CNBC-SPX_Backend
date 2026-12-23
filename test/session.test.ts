@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+
+import { Caller, cleanUp, db, GOOGLE_ID, makeContent, member, ORIGIN, rejects, startServer, stored, track, type TestServer } from './helpers.ts';
+
+let server: TestServer; // Web app on the same site: cookies.
+let remote: TestServer; // Web app on another site: tokens.
+let publicId: string;
+before(async () => {
+  [server, remote] = await Promise.all([startServer(), startServer({ SESSION_TRANSPORT: 'bearer' })]);
+  publicId = await makeContent();
+});
+after(() => cleanUp(server, remote));
+
+test('sign up, sign in and sign out with a cookie that scripts cannot read', async () => {
+  const caller = new Caller(server);
+  const input = { email: `test-${randomUUID()}@Local.Test`, password: randomUUID(), displayName: '  Grace  ' };
+  const { data, headers } = await caller.send('POST', '/api/session/sign-up', input);
+  assert.deepEqual(data, { ok: true }, 'the token is not shown to the page');
+  assert.equal(headers.get('set-auth-token'), null);
+  const cookie = headers.getSetCookie().find((c) => c.includes('session_token'))!;
+  assert.match(cookie, /HttpOnly/i);
+  assert.match(cookie, /SameSite=Lax/i);
+  assert.doesNotMatch(cookie, /Domain=/i);
+  const { user } = await caller.call('GET', '/api/session');
+  track.user(user.id);
+  assert.deepEqual(user, { id: user.id, isGuest: false, isAdmin: false, displayName: 'Grace', email: input.email.toLowerCase() });
+
+  const old = new Map(caller.cookies);
+  await caller.call('POST', '/api/session/sign-out');
+  assert.equal((await caller.call('GET', '/api/session')).user, null);
+  caller.cookies = old;
+  assert.equal((await caller.call('GET', '/api/session')).user, null, 'the old cookie is worthless');
+
+  await rejects(caller.call('POST', '/api/session/sign-in', { email: input.email, password: 'wrong-password' }), 'unauthorized', /incorrect/);
+  await rejects(caller.call('POST', '/api/session/sign-in', { email: 'test-nobody@local.test', password: 'wrong-password' }), 'unauthorized', /incorrect/);
+  await caller.call('POST', '/api/session/sign-in', { email: input.email, password: input.password });
+  assert.equal((await caller.call('GET', '/api/session')).user.id, user.id);
+  const signUp = (over: object) => caller.call('POST', '/api/session/sign-up', { ...input, ...over });
+  await rejects(signUp({}), 'invalid', /already exists/);
+  await rejects(signUp({ email: 'x' }), 'invalid', /email/);
+  await rejects(signUp({ email: 'test-new@local.test', password: 'short' }), 'invalid', /password/);
+  await rejects(signUp({ displayName: ' ' }), 'invalid', /display name/);
+  await rejects(signUp({ displayName: 'x'.repeat(51) }), 'invalid', /display name/);
+});
+
+test('an https address gets Secure cookies', async () => {
+  const secure = await startServer({ API_URL: 'https://api.example.test', APP_URL: 'https://www.example.test' });
+  try {
+    const caller = new Caller(secure, 'https://www.example.test');
+    const email = `test-${randomUUID()}@local.test`;
+    const { headers } = await caller.send('POST', '/api/session/sign-up', { email, password: randomUUID(), displayName: 'S' });
+    track.user((await stored('"user"', 'email', email))[0].id);
+    assert.match(headers.getSetCookie().find((c) => c.includes('session_token'))!, /^__Secure-.*; Secure/i);
+  } finally {
+    await secure.close();
+  }
+});
+
+test('only listed websites get CORS access, with or without a session', async () => {
+  const person = await member(server, 'Person');
+  for (const origin of ['https://evil.test', 'null', 'http://localhost:8082', 'http://localhost:8081.evil.test', 'https://localhost:8081']) {
+    const preflight = await person.send('OPTIONS', '/api/session', undefined, { Origin: origin, 'Access-Control-Request-Method': 'POST' });
+    assert.equal(preflight.headers.get('access-control-allow-origin'), null);
+    const read = await person.send('GET', '/api/session', undefined, { Origin: origin });
+    assert.equal(read.headers.get('access-control-allow-origin'), null);
+    assert.equal(read.data.user ?? null, null, 'the cookie does not count either');
+    for (const target of [server, remote]) {
+      const write = await new Caller(target, origin).send('POST', `/api/content/${publicId}/shares`);
+      assert.deepEqual([write.status, write.data.code], [403, 'forbidden']);
+    }
+  }
+  const allowed = await person.send('OPTIONS', '/api/admin/content', undefined, { 'Access-Control-Request-Method': 'PATCH' });
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.equal(allowed.headers.get('access-control-allow-credentials'), 'true');
+  assert.match(allowed.headers.get('vary')!, /Origin/);
+});
+
+test('CSRF: no state-changing route accepts the cookie from anywhere but the app', async () => {
+  const admin = await member(server, 'Admin', { admin: true });
+  const id = await makeContent();
+  const comment = await admin.comment(id, 'mine');
+  const routes: [string, string, unknown?][] = [
+    ['PUT', `/api/content/${id}/like`, { liked: true }], ['POST', `/api/content/${id}/shares`], ['POST', `/api/content/${id}/comments`, { body: 'x' }],
+    ['DELETE', `/api/comments/${comment.id}`], ['POST', `/api/comments/${comment.id}/reports`, { reason: 'x' }],
+    ['POST', `/api/comments/${comment.id}/block-author`], ['POST', '/api/session/sign-out'],
+    ['POST', '/api/session/sign-in', { email: admin.email, password: admin.password }],
+    ['POST', '/api/session/sign-up', { email: 'test-csrf@local.test', password: 'long-enough', displayName: 'x' }],
+    ['POST', '/api/admin/content', {}], ['PATCH', `/api/admin/content/${id}`, { title: 'x' }], ['DELETE', `/api/admin/content/${id}`],
+    ['POST', '/api/admin/videos?fileName=a.mp4'], ['PUT', `/api/admin/comments/${comment.id}/hidden`, { hidden: true }],
+    ['DELETE', `/api/admin/comments/${comment.id}/reports`], ['POST', `/api/admin/comments/${comment.id}/ban-author`],
+  ];
+  const before = [await stored('content', 'id', id), await stored('comments', 'content_id', id)];
+  for (const origin of ['https://evil.test', 'null', null]) {
+    const attacker = new Caller(server, origin);
+    attacker.cookies = new Map(admin.cookies);
+    for (const [method, route, body] of routes) {
+      const { status } = await attacker.send(method, route, body);
+      assert.equal(status, 403, `${origin} ${method} ${route}`);
+    }
+    // Reading: the answer would be unreadable to another site, and is given as if logged out.
+    assert.equal((await attacker.send('GET', '/api/admin/content')).status, 401);
+  }
+  // A simple form post, which needs no preflight.
+  const form = await fetch(`${server.url}/api/content/${id}/shares`, {
+    method: 'POST', body: 'a=b', headers: { 'Content-Type': 'text/plain', 'Sec-Fetch-Site': 'cross-site' } });
+  assert.equal(form.status, 403);
+  assert.deepEqual([await stored('content', 'id', id), await stored('comments', 'content_id', id)], before);
+  assert.equal((await admin.call('GET', '/api/session')).user.isAdmin, true, 'still signed in');
+});
+
+test('with token sessions a cookie never counts, and none is set', async () => {
+  const person = await member(remote, 'Remote');
+  assert.ok(person.token);
+  assert.equal(person.cookies.size, 0);
+  await person.like(publicId);
+  const attacker = new Caller(remote);
+  attacker.cookies.set('cnbc-spx.session_token', person.token!);
+  assert.equal((await attacker.call('GET', '/api/session')).user, null);
+  await rejects(attacker.like(publicId), 'unauthorized');
+});
+
+test('the mobile app gets a token whichever way the web app signs in', async () => {
+  const phone = await member(server, 'Phone', { origin: null });
+  assert.ok(phone.token && phone.cookies.size === 0);
+  phone.cookies.set('__cf_bm', 'set-by-the-host');
+  assert.equal((await phone.comment(publicId, 'from my phone')).authorName, 'Phone');
+});
+
+test('an expired session is refused', async () => {
+  const person = await member(server, 'Late');
+  await db.query(`update session set "expiresAt" = now() - interval '1 second' where "userId" = $1`, [person.id]);
+  assert.equal((await person.call('GET', '/api/session')).user, null);
+  await rejects(person.like(publicId), 'unauthorized');
+});
+
+// ---------------------------------------------------------------- Google
+
+const realFetch = globalThis.fetch;
+/** Stands in for Google's token endpoint. Everything else is a real request. */
+function googleAnswers(profile: Record<string, unknown>) {
+  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const idToken = `${part({ alg: 'RS256', kid: 'x' })}.${part({ iss: 'https://accounts.google.com', aud: GOOGLE_ID, iat: now, exp: now + 600, ...profile })}.x`;
+  globalThis.fetch = (async (input: any, init: any) => {
+    const url = String(input?.url ?? input);
+    if (url.startsWith('http://localhost:')) return realFetch(input, init);
+    assert.equal(url, 'https://oauth2.googleapis.com/token');
+    return Response.json({ access_token: 'google-access', refresh_token: 'google-refresh', id_token: idToken, expires_in: 3600, token_type: 'Bearer', scope: 'openid' });
+  }) as typeof fetch;
+}
+after(() => { globalThis.fetch = realFetch; });
+
+const challengeFor = (verifier: string) => createHash('sha256').update(verifier).digest('base64url');
+
+/** Visits the sign-in pages like a browser does: page loads, so there is no Origin header. */
+async function visitGoogle(target: TestServer, next: string, challenge?: string) {
+  const browser = new Caller(target, null);
+  const start = await browser.send('GET', `/api/google/start?${new URLSearchParams({ next, ...(challenge ? { challenge } : {}) })}`);
+  const google = start.status === 302 ? new URL(start.headers.get('location')!) : null;
+  return { browser, start, google };
+}
+async function returnFromGoogle(browser: Caller, google: URL, over: Record<string, string> = {}) {
+  let step = await browser.send('GET', `/api/auth/callback/google?${new URLSearchParams({ state: google.searchParams.get('state')!, code: 'abc', ...over })}`);
+  let location = new URL(step.headers.get('location')!);
+  if (location.pathname === '/api/google/finish') {
+    step = await browser.send('GET', location.href);
+    location = new URL(step.headers.get('location')!);
+  }
+  return location;
+}
+const googleProfile = (over: object = {}) => ({
+  sub: randomBytes(8).toString('hex'), email: `test-${randomUUID()}@local.test`, email_verified: true, name: 'Ada Lovelace', picture: 'https://x.test/a.png', ...over });
+
+test('Google sign-in with cookies: address, new account, and signing in again', async () => {
+  const profile = googleProfile();
+  googleAnswers(profile);
+  const next = '/watch/1?tab=a&b=//x#c';
+  const { browser, google } = await visitGoogle(server, next);
+  assert.equal(google!.origin + google!.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.equal(google!.searchParams.get('redirect_uri'), `${server.url}/api/auth/callback/google`);
+  assert.equal(google!.searchParams.get('client_id'), GOOGLE_ID);
+  assert.equal(google!.searchParams.get('code_challenge_method'), 'S256');
+  const back = await returnFromGoogle(browser, google!);
+  assert.equal(back.origin + back.pathname, `${ORIGIN}/login`);
+  assert.deepEqual([...back.searchParams], [['next', next]]);
+
+  const page = new Caller(server);
+  page.cookies = browser.cookies;
+  const { user } = await page.call('GET', '/api/session');
+  track.user(user.id);
+  assert.deepEqual(user, { id: user.id, isGuest: false, isAdmin: false, displayName: 'Ada Lovelace', email: profile.email });
+  const [account] = await stored('account', '"userId"', user.id);
+  assert.deepEqual([account.accessToken, account.refreshToken, account.idToken], [null, null, null], 'no Google keys are kept');
+  assert.equal((await stored('"user"', 'id', user.id))[0].image, null);
+
+  const again = await visitGoogle(server, '/');
+  await returnFromGoogle(again.browser, again.google!);
+  const second = new Caller(server);
+  second.cookies = again.browser.cookies;
+  assert.equal((await second.call('GET', '/api/session')).user.id, user.id);
+  // A password cannot be added to it by registering the same address.
+  await rejects(new Caller(server).call('POST', '/api/session/sign-up', { email: profile.email, password: 'long-enough', displayName: 'Thief' }), 'invalid', /already exists/);
+});
+
+test('Google sign-in across sites hands over a code that works once, for the page that started it', async () => {
+  googleAnswers(googleProfile());
+  const attempt = async () => {
+    const verifier = randomBytes(32).toString('base64url');
+    const { browser, google } = await visitGoogle(remote, '/watch/1', challengeFor(verifier));
+    const back = await returnFromGoogle(browser, google!);
+    assert.deepEqual([...back.searchParams.keys()], ['next', 'code']);
+    assert.ok(![...browser.cookies.keys()].some((k) => k.includes('session_token')), 'no session cookie stays behind');
+    return { verifier, code: back.searchParams.get('code')! };
+  };
+  const { verifier, code } = await attempt();
+  const page = new Caller(remote);
+  await page.call('POST', '/api/session/exchange', { code, verifier });
+  const { user } = await page.call('GET', '/api/session');
+  track.user(user.id);
+  assert.equal(user.displayName, 'Ada Lovelace');
+  await rejects(new Caller(remote).call('POST', '/api/session/exchange', { code, verifier }), 'invalid', /expired/);
+
+  // A stolen code is useless without the secret, and is spent by the attempt.
+  const stolen = await attempt();
+  await rejects(new Caller(remote).call('POST', '/api/session/exchange', { code: stolen.code, verifier: randomBytes(32).toString('base64url') }), 'invalid');
+  await rejects(new Caller(remote).call('POST', '/api/session/exchange', stolen), 'invalid');
+
+  const late = await attempt();
+  await db.query("update login_codes set expires_at = now() - interval '1 second'");
+  await rejects(new Caller(remote).call('POST', '/api/session/exchange', late), 'invalid');
+  assert.equal((await visitGoogle(remote, '/')).start.status, 400, 'a challenge is required');
+  assert.equal((await new Caller(server).send('GET', '/api/google/finish?next=/')).status, 404, 'cookie servers have no such page');
+});
+
+test('Google sign-in only returns to a page inside the app', async () => {
+  for (const next of ['//evil.test', '/\\evil.test', '\\\\evil.test', 'https://evil.test', 'evil.test', '', 'javascript:alert(1)',
+    '/\t/evil.test', '/\n/evil.test', '/a\u0000', '/a//evil.test', ' /a']) {
+    for (const target of [server, remote]) {
+      const { start } = await visitGoogle(target, next, 'x'.repeat(43));
+      assert.equal(start.status, 400, JSON.stringify(next));
+    }
+  }
+  assert.equal((await new Caller(server, null).send('GET', '/api/google/start?next=/a&next=//evil.test')).status, 400);
+});
+
+test('an answer from Google needs the browser that asked, and works once', async () => {
+  googleAnswers(googleProfile());
+  const { browser, google } = await visitGoogle(server, '/');
+  const other = await returnFromGoogle(new Caller(server, null), google!);
+  assert.equal(other.origin + other.pathname, `${ORIGIN}/login`);
+  assert.ok(other.searchParams.get('error'));
+  const fresh = await visitGoogle(server, '/');
+  const wrongState = await returnFromGoogle(fresh.browser, new URL('https://x.test/?state=made-up'));
+  assert.ok(wrongState.searchParams.get('error'));
+  const refused = await visitGoogle(server, '/watch/2');
+  const denied = await returnFromGoogle(refused.browser, refused.google!, { error: 'access_denied' });
+  assert.deepEqual([denied.origin, denied.searchParams.get('next'), denied.searchParams.get('error')], [ORIGIN, '/watch/2', 'access_denied']);
+  assert.ok(![...browser.cookies.keys()].some((k) => k.includes('session_token')));
+});
+
+test('a password account cannot be used to take over, or be joined with, a Google login', async () => {
+  const squatter = await member(server, 'Squatter');
+  googleAnswers(googleProfile({ email: squatter.email }));
+  const { browser, google } = await visitGoogle(server, '/');
+  const back = await returnFromGoogle(browser, google!);
+  assert.equal(back.searchParams.get('error'), 'account_not_linked');
+  assert.ok(![...browser.cookies.keys()].some((k) => k.includes('session_token')));
+  assert.deepEqual((await stored('account', '"userId"', squatter.id)).map((a) => a.providerId), ['credential']);
+  assert.equal((await stored('"user"', 'id', squatter.id))[0].emailVerified, false);
+});
+
+test('names from Google are used safely, and its data grants nothing', async () => {
+  const cases: [object, string][] = [
+    [{ name: ' Ada\n Lovelace ' }, 'Ada Lovelace'], [{ name: 'x'.repeat(80) }, 'x'.repeat(50)],
+    [{ name: 'seed phrase' }, 'Member'], [{ name: ' ' }, 'Member'], [{ name: undefined }, 'Member']];
+  for (const [names, expected] of cases) {
+    const profile = googleProfile({ isAdmin: true, is_admin: true, is_banned: true, role: 'admin', ...names });
+    googleAnswers(profile);
+    const { browser, google } = await visitGoogle(server, '/');
+    await returnFromGoogle(browser, google!);
+    const [user] = await stored('"user"', 'email', profile.email);
+    track.user(user.id);
+    const [row] = await stored('profiles', 'id', user.id);
+    assert.deepEqual([row.display_name, row.is_admin, row.is_banned], [expected, false, false]);
+  }
+});
+
+test('without Google settings the option is off', async () => {
+  const off = await startServer({ GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' });
+  try {
+    assert.deepEqual(await new Caller(off).call('GET', '/api/config'), { google: false });
+    assert.deepEqual(await new Caller(server).call('GET', '/api/config'), { google: true });
+    const { start } = await visitGoogle(off, '/watch/1');
+    assert.equal(start.headers.get('location'), `${ORIGIN}/login?next=%2Fwatch%2F1&error=google_unavailable`);
+  } finally {
+    await off.close();
+  }
+});

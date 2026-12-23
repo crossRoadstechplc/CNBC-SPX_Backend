@@ -1,0 +1,48 @@
+import { createApp } from './app.ts';
+import { loadConfig, type Config } from './config.ts';
+import { createPool } from './db.ts';
+import { pendingMigrations } from './migrations.ts';
+
+function stop(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+let config: Config;
+try {
+  config = loadConfig();
+} catch (error) {
+  stop((error as Error).message);
+}
+
+const db = createPool(config.databaseUrl);
+const pending = await pendingMigrations(db).catch((error: Error) => stop(`The database cannot be reached: ${error.message}`));
+if (pending.length) stop(`The database is missing ${pending.join(', ')}. Run "npm run migrate" first.`);
+
+const app = await createApp(config, db);
+const server = app.listen(config.port, '0.0.0.0', (error) => {
+  if (error) stop(`Could not listen on port ${config.port}: ${error.message}`);
+  console.log(`API ready on port ${config.port} (public address ${config.apiUrl}, ${config.sessionTransport} sessions, `
+    + `Google ${config.google ? 'on' : 'off'}, uploads ${config.s3 ? 'to S3' : config.production ? 'off' : 'to local disk'}).`);
+});
+// Long enough for a 500 MB upload on a slow line. Stalled uploads are cut off much earlier (admin.ts).
+server.requestTimeout = 2 * 60 * 60 * 1000;
+
+let stopping = false;
+function shutDown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`${signal}: finishing open requests.`);
+  // Hosts usually allow 30 seconds before they end the process by force.
+  setTimeout(() => {
+    console.error('Some requests did not finish in time.');
+    process.exit(1);
+  }, 25_000).unref();
+  server.close(async () => {
+    await db.end().catch(() => {});
+    process.exit(0);
+  });
+  server.closeIdleConnections();
+}
+process.on('SIGTERM', () => shutDown('SIGTERM'));
+process.on('SIGINT', () => shutDown('SIGINT'));

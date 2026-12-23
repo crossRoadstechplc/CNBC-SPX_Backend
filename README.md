@@ -1,0 +1,103 @@
+# CNBC-SPX API
+
+Express 5 and Better Auth on Neon Postgres. This is the only program that talks to the database and the video storage.
+The web, Android and iOS apps call it over HTTP. This folder is a complete project and can be the root of its own repository.
+
+## Run it on this computer
+
+Needs Node 24. Docker is needed only for the tests.
+
+1. `npm ci`
+2. Copy `.env.example` to `.env` and fill it in. Make `AUTH_SECRET` with
+   `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
+3. `npm run migrate`
+4. `npm run dev`, or `npm run build` and then `npm start`. Open http://localhost:4000/health; it should say `ok`.
+
+| Command | What it does |
+| --- | --- |
+| `npm run migrate` | Applies missing files from `migrations/`, all or nothing. Safe to repeat. Never edit an applied file; add a new one. |
+| `npm run make-admin -- <email>` | Makes an existing account an admin, in the database that `DATABASE_URL` points to. |
+| `npm test` | Starts a throwaway Postgres 18 in Docker (`cnbc-spx-test-db`, port 55432), tests over real HTTP, removes it. Never uses any other database. |
+| `npm run typecheck` | Type check, tests included. |
+
+## The first admin
+
+1. Create an account in the app, preferably with **Continue with Google**.
+2. Run `npm run make-admin -- you@example.com` on your computer. Render's free plan has no shell, but your computer
+   uses the same Neon database.
+3. Reload the app.
+
+The command refuses password accounts unless you add `--unverified`: anyone can register any address with a password,
+so check that the account it shows (name and creation time) is really yours.
+
+## Google sign-in
+
+In the Google Cloud console, under Google Auth Platform > Clients, open the web client and add:
+
+| Setting | Local | Render |
+| --- | --- | --- |
+| Authorized JavaScript origins | `http://localhost:8081` | the web app's address, once it has one |
+| Authorized redirect URIs | `http://localhost:4000/api/auth/callback/google` | `https://<service>.onrender.com/api/auth/callback/google` |
+
+Accounts are never joined by email address alone. If a password account already uses the address, Google sign-in is
+refused (`error=account_not_linked` on the log in page) and the person logs in with the password. Otherwise somebody could
+register your address first and share the account with you later. The reverse is refused too: an address that uses
+Google cannot be registered with a password.
+
+## Go live on Render
+
+1. Push this folder as the root of its own repository. `.gitignore` keeps `.env`, uploads and logs out; check with `git status` first.
+2. In Render: **New > Blueprint**, and choose the repository. Render reads `render.yaml`.
+3. Fill in the values it asks for (table below) and create the service. Each start runs the migrations first, then the server.
+4. Copy the service's address, such as `https://cnbc-spx-api.onrender.com`, and open `/health` there.
+5. Add the redirect URI from the Google table above, with that address.
+6. In the web app's `.env.local`, set `EXPO_PUBLIC_API_URL` to that address and restart Expo. The mobile app uses the same value.
+7. Check that visitors are told apart, which the per-address limits depend on. While logged out, share a video 11 times
+   within a minute: the 11th must be refused. From another network (a phone on mobile data) sharing must still work.
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Neon dashboard > Connect, pooled address (host contains `-pooler`) |
+| `DATABASE_URL_UNPOOLED` | The same page with pooling switched off; used by migrations |
+| `AUTH_SECRET` | Render generates it. Changing it signs everybody out |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud console, the web client |
+| `APP_URL` | The web app's address. `http://localhost:8081` while testing |
+| `WEB_ORIGINS` | Optional: more web addresses, separated by commas |
+| `SESSION_TRANSPORT` | `bearer` while the web app is on another site than the API |
+| `TRUST_PROXY` | `cloudflare`, because Render's `onrender.com` addresses are served through Cloudflare |
+| `API_URL` | Only with your own domain. Otherwise Render's address is used |
+| `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Neon Object Storage or Cloudflare R2. Leave out until you need uploads |
+| `PORT`, `RENDER`, `RENDER_EXTERNAL_URL`, `NODE_ENV` | Set by Render |
+
+**Free plan.** The service sleeps after 15 minutes without visits, and the next request takes about a minute while it wakes.
+Opening `/health` first wakes it. The free plan has no pre-deploy step, so migrations run at start; on a paid plan move them to
+`preDeployCommand` (see `render.yaml`). While the service is awake, health checks also keep the Neon database awake, which uses its
+compute hours.
+
+**Uploads.** Render's disk is wiped on every deploy, restart and sleep. Until the S3 settings are filled in, the API refuses
+uploads with a clear message. YouTube items always work. The bucket must be private.
+
+**When the web app gets its own address**, set `APP_URL` to it, so that `http://localhost:8081` is no longer allowed. If the web
+app and the API then share a domain (`example.com` and `api.example.com`), set `API_URL` and `SESSION_TRANSPORT=cookie`.
+
+## How sessions work
+
+- `cookie` (default): the browser gets an `HttpOnly`, `SameSite=Lax` cookie, `Secure` over https. Scripts never see the session.
+- `bearer`: for a web app on another site. Browsers do not send `Lax` cookies there, and Safari and others also block
+  `SameSite=None` cookies. The web app keeps a token in `localStorage` and sends it itself, and the server ignores
+  cookies. A script injected into the web app could read that token, so prefer `cookie` once both share a domain.
+- Mobile apps always get a token.
+- CSRF: requests that change something are refused unless they come from `APP_URL` or `WEB_ORIGINS`, or from a caller that
+  is not a web page. A cookie counts only together with one of those origins.
+- After Google sign-in in `bearer` mode, the web app receives a code that works once, for one minute, and only with a secret kept
+  in the tab that started the sign-in.
+
+## Limits
+
+Each account: 5 comments, 10 shares, 10 reports, 30 blocks and 60 likes a minute (`migrations/002_app.sql`). Each network address has
+wider limits, and 10 shares a minute when logged out (`src/limits.ts`). Those are counted in memory, so with several
+servers each counts separately.
+
+## Local only
+
+`scripts/local-only/` holds a one-off import from the old local Supabase database. Nothing else uses it.
