@@ -71,6 +71,7 @@ describe('non-admins', () => {
       ['GET', '/api/admin/youtube/connection'], ['DELETE', '/api/admin/youtube/connection'],
       ['POST', '/api/admin/youtube/invites'], ['POST', '/api/admin/youtube/transcript', { youtubeId: 'aqz-KE-bpKQ' }],
       ['GET', '/api/admin/nothing-here'],
+      ['GET', '/api/admin/rates-feed'], ['POST', '/api/admin/rates-feed/refresh'],
       ...EDITORIAL_ADMIN_ROUTES,
     ];
     for (const [method, route, body] of calls) {

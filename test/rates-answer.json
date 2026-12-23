@@ -1,0 +1,54 @@
+{
+  "base_currency": "USD",
+  "quote_currency": "ETB",
+  "snapshot": {
+    "effective_at": "2026-11-23T12:36:48.000Z",
+    "synced_at": "2026-12-22T21:00:44.376Z",
+    "source": "Ankuaru",
+    "rates": [
+      { "bank": "Abay Bank", "buying": 164.51, "selling": 167.8 },
+      { "bank": "Abyssinia Bank", "buying": 161.65, "selling": 164.88 },
+      { "bank": "Amhara Bank", "buying": 162.05, "selling": 165.3 },
+      { "bank": "Awash Bank", "buying": 161.35, "selling": 164.58 },
+      { "bank": "Birihan Bank", "buying": 162.37, "selling": 165.62 },
+      { "bank": "Bunna Bank", "buying": 165.65, "selling": 168.96 },
+      { "bank": "Commercial Bank of Ethiopia (CBE)", "buying": 161, "selling": 164.23 },
+      { "bank": "Cooperative Bank of Oromia", "buying": 162.9, "selling": 166.16 },
+      { "bank": "Gadaa Bank", "buying": 162.5, "selling": 165.75 },
+      { "bank": "Hibret Bank", "buying": 163.96, "selling": 167.24 },
+      { "bank": "Hijira Bank", "buying": 161.9, "selling": 165.13 },
+      { "bank": "Lion International Bank", "buying": 163.74, "selling": 167.01 },
+      { "bank": "National Bank", "buying": 161.35, "selling": 161.35 },
+      { "bank": "Nib Bank", "buying": 161.85, "selling": 165.09 },
+      { "bank": "Oromia Bank", "buying": 165.53, "selling": 168.84 },
+      { "bank": "Wegagen Bank", "buying": 162.51, "selling": 165.76 },
+      { "bank": "Zamzam Bank", "buying": 162.29, "selling": 165.54 },
+      { "bank": "Zemen Bank", "buying": 162.81, "selling": 166.07 }
+    ]
+  },
+  "previous": {
+    "effective_at": "2026-11-20T12:43:27.000Z",
+    "rates": [
+      { "bank": "Abay Bank", "buying": 164.5, "selling": 167.79 },
+      { "bank": "Abyssinia Bank", "buying": 161.54, "selling": 164.77 },
+      { "bank": "Amhara Bank", "buying": 162.05, "selling": 165.3 },
+      { "bank": "Awash Bank", "buying": 161.34, "selling": 164.57 },
+      { "bank": "Birihan Bank", "buying": 162.32, "selling": 165.57 },
+      { "bank": "Bunna Bank", "buying": 165.6, "selling": 168.91 },
+      { "bank": "Commercial Bank of Ethiopia (CBE)", "buying": 161, "selling": 164.23 },
+      { "bank": "Cooperative Bank of Oromia", "buying": 162.88, "selling": 166.14 },
+      { "bank": "Dashen Bank", "buying": 161.18, "selling": 164.4 },
+      { "bank": "Gadaa Bank", "buying": 162.5, "selling": 165.75 },
+      { "bank": "Hibret Bank", "buying": 163.95, "selling": 167.23 },
+      { "bank": "Lion International Bank", "buying": 163.99, "selling": 167.27 },
+      { "bank": "National Bank", "buying": 161.45, "selling": 161.45 },
+      { "bank": "Wegagen Bank", "buying": 162.51, "selling": 165.76 },
+      { "bank": "Zemen Bank", "buying": 162.8, "selling": 166.05 }
+    ]
+  },
+  "official": {
+    "source": "National Bank of Ethiopia",
+    "rate": 160.997,
+    "effective_at": "2026-12-22T21:00:00.000Z"
+  }
+}

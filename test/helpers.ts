@@ -15,7 +15,7 @@ import { TEST_DATABASE_URL, requireLocal } from './database.ts';
 export const ORIGIN = 'http://localhost:8081';
 export const GOOGLE_ID = 'test-client.apps.googleusercontent.com';
 const SECRET = randomBytes(32).toString('hex');
-export const PLENTY = { all: 1e6, signIn: 1e6, like: 1e6, comment: 1e6, share: 1e6, shareLoggedOut: 1e6, report: 1e6, search: 1e6, youtubePage: 1e6, youtubeAdmin: 1e6 };
+export const PLENTY = { all: 1e6, signIn: 1e6, like: 1e6, comment: 1e6, share: 1e6, shareLoggedOut: 1e6, report: 1e6, search: 1e6, ratesRefresh: 1e6, youtubePage: 1e6, youtubeAdmin: 1e6 };
 
 /** Direct database access. Only for preparing data, checking stored values and cleaning up. */
 export const db = createPool(requireLocal(TEST_DATABASE_URL));
@@ -38,7 +38,7 @@ export async function startServer(env: Record<string, string> = {}, options: App
   const url = `http://localhost:${(server.address() as AddressInfo).port}`;
   const config = loadConfig({
     DATABASE_URL: TEST_DATABASE_URL, AUTH_SECRET: SECRET, API_URL: url, APP_URL: ORIGIN, UPLOADS_DIR: uploads,
-    GOOGLE_CLIENT_ID: GOOGLE_ID, GOOGLE_CLIENT_SECRET: 'test-only', ...env,
+    GOOGLE_CLIENT_ID: GOOGLE_ID, GOOGLE_CLIENT_SECRET: 'test-only', RATES_URL: 'off', ...env,
   });
   requireLocal(config.databaseUrl);
   app = await createApp(config, pool, { ...options, limits: { ...PLENTY, ...options.limits } });

@@ -19,6 +19,7 @@ Needs Node 24. Docker is needed only for the tests.
 | `npm run make-admin -- <email>` | Makes an existing account an admin, in the database that `DATABASE_URL` points to. |
 | `npm run add-samples -- --dry-run` | Shows what the next command would do, and changes nothing. |
 | `npm run add-samples` | Adds the temporary content, in the database that `DATABASE_URL` points to. Safe to repeat. |
+| `npm run accept-rate` | Only after a real, large change of the official exchange rate; see Exchange rates. |
 | `npm run preview` | A local copy with sample content on http://localhost:4100, in its own throwaway Postgres (`cnbc-spx-preview-db`, port 55433). Logins: `test/PREVIEW.md`. Stop it with `node test/preview.ts stop`. |
 | `npm test` | Starts a throwaway Postgres 18 in Docker (`cnbc-spx-test-db`, port 55432), tests over real HTTP, removes it. Never uses any other database. |
 | `npm run typecheck` | Type check, tests included. |
@@ -97,6 +98,7 @@ Each draft uses about 250 of the 10,000 units that Google gives a project per da
 | `AUTH_SECRET` | Render generates it. Changing it signs everybody out |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud console, the web client |
 | `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions may be read. Default: CNBC Africa - SPX |
+| `RATES_URL` | Optional: another address for exchange rates, or `off` |
 | `APP_URL` | The web app's address. `http://localhost:8081` while testing |
 | `WEB_ORIGINS` | Optional: more web addresses, separated by commas |
 | `SESSION_TRANSPORT` | `bearer` while the web app is on another site than the API |
@@ -153,10 +155,24 @@ and reports work with their ids unchanged. Any new query about videos must say `
 - Article text is plain text with the few marks described in the app's `src/lib/types.ts`. HTML and links without `https://` are refused.
 - Hidden figures are left out of every public answer. Only admins can read their history.
 
-**Temporary content.** `npm run add-samples` adds 24 news stories, 6 opinion pieces, 9 explainers, 20 words, 12 figures with 60 days of
+**Temporary content.** `npm run add-samples` adds 24 news stories, 6 opinion pieces, 9 explainers, 20 words, 11 figures with 60 days of
 values and 4 writers. The texts are in `src/samples/`. All of it is invented, says so and is marked as a sample. The command never changes a row that
 is already there. It also gives topics without figures some sample ones, fills "Today in five" when it is empty, and sets the topic of
 the real videos listed in `src/samples/lists.ts` when they have none. An admin can remove all samples in the app; the topics of the real videos stay.
+
+## Exchange rates
+
+The server asks one outside service for US dollar rates at start and every 30 minutes (`src/rates.ts`). It needs no key and no setting.
+When nothing is new, the database is not touched, so Neon can sleep.
+
+- The official rate of the National Bank of Ethiopia fills the market figure "US dollar", with one value for each day. Admins can rename,
+  move and hide it. Its values, unit, group and source cannot be changed by hand, and it cannot be deleted. It appears with its first value.
+- What banks pay and ask is stored by its own date and compared with the set before it. After 3 days it is marked as outdated.
+- Everything is checked first. A bank row that makes no sense is left out. When more is wrong, the last good values stay, and
+  `GET /api/admin/rates-feed` says in plain words what happened. That status is kept in memory and starts empty after a restart.
+- A change of more than 20% in the official rate is not published automatically. When it is real, run `npm run accept-rate` on your computer to
+  see it and `npm run accept-rate -- --yes` to publish it, then press refresh in the CMS.
+- The first version of `add-samples` had an invented US dollar. The database replaces it with the real one, whenever it was added.
 
 ## Limits
 

@@ -266,6 +266,8 @@ export function editorialAdminRoutes(db: Db, removeFile: (name: string) => Promi
     name: 'name', group: 'market_group', unit: 'unit', decimals: 'decimals', source: 'source', position: 'position',
     onBoard: 'on_board', visible: 'visible', isSample: 'is_sample',
   } satisfies Record<keyof z.output<typeof figureInput>, string>;
+  const FILLED = 'The values of this figure arrive automatically, so they cannot be added or deleted by hand.';
+  const isAutomatic = async (id: string) => Boolean((await db.query('select 1 from figures where id = $1 and feed is not null', [id])).rows.length);
   const oneFigure = async (id: string) => (await readFigures(db, 'f.id = $1', [id]))[0];
 
   router.get('/figures', json(async () => readFigures(db)));
@@ -283,6 +285,10 @@ export function editorialAdminRoutes(db: Db, removeFile: (name: string) => Promi
     const id = idOf(req.params.id, 'figure');
     const values = parse(figureInput, req.body);
     const names = Object.keys(FIGURE_COLUMNS) as (keyof typeof FIGURE_COLUMNS)[];
+    const { rows: [old] } = await db.query('select market_group, unit, source, feed from figures where id = $1', [id]);
+    if (old?.feed && (values.group !== old.market_group || values.unit !== old.unit || values.source !== old.source || values.isSample)) {
+      throw invalid('This figure is filled automatically, so its group, unit, source and sample mark cannot be changed.');
+    }
     const { rowCount } = await db.query(
       `update figures set ${names.map((n, i) => `${FIGURE_COLUMNS[n]} = $${i + 2}`).join(', ')} where id = $1`, [id, ...names.map((n) => values[n])]);
     if (!rowCount) throw gone('figure');
@@ -290,13 +296,16 @@ export function editorialAdminRoutes(db: Db, removeFile: (name: string) => Promi
   }));
 
   router.delete('/figures/:id', json(async (req) => {
-    const { rowCount } = await db.query('delete from figures where id = $1', [idOf(req.params.id, 'figure')]);
+    const id = idOf(req.params.id, 'figure');
+    if (await isAutomatic(id)) throw invalid('This figure is filled automatically and cannot be deleted. You can hide it instead.');
+    const { rowCount } = await db.query('delete from figures where id = $1', [id]);
     if (!rowCount) throw gone('figure');
   }));
 
   router.post('/figures/:id/values', body, json(async (req) => {
     const id = idOf(req.params.id, 'figure');
     const { asOf, value } = parse(valueInput, req.body);
+    if (await isAutomatic(id)) throw invalid(FILLED);
     const { rowCount } = await db.query(
       `insert into figure_values (figure_id, as_of, value) select id, $2, $3 from figures where id = $1
        on conflict (figure_id, as_of) do update set value = excluded.value`, [id, new Date(asOf), value]);
@@ -305,7 +314,10 @@ export function editorialAdminRoutes(db: Db, removeFile: (name: string) => Promi
   }));
 
   router.delete('/figure-values/:id', json(async (req) => {
-    const { rowCount } = await db.query('delete from figure_values where id = $1', [idOf(req.params.id, 'value')]);
+    const id = idOf(req.params.id, 'value');
+    const { rows: [value] } = await db.query('select figure_id from figure_values where id = $1', [id]);
+    if (value && await isAutomatic(value.figure_id)) throw invalid(FILLED);
+    const { rowCount } = await db.query('delete from figure_values where id = $1', [id]);
     if (!rowCount) throw gone('value');
   }));
 

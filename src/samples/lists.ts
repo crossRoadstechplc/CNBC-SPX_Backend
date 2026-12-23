@@ -30,10 +30,11 @@ export const TERMS: Record<string, [string, string]> = {
 };
 
 /** Round starting values on purpose, so that nobody takes them for real prices. `step`: the usual daily move, in percent. */
+/** The US dollar is not here: it is the real, automatic figure, and texts link to that one by this key. */
+export const DOLLAR = 'dollar';
 export const FIGURES = [
-  { key: 'dollar', name: 'US dollar', group: 'currency', unit: 'ETB', decimals: 2, start: 100, step: 0.25, onBoard: true },
-  { key: 'euro', name: 'Euro', group: 'currency', unit: 'ETB', decimals: 2, start: 110, step: 0.35, onBoard: true },
-  { key: 'pound', name: 'British pound', group: 'currency', unit: 'ETB', decimals: 2, start: 125, step: 0.4, onBoard: false },
+  { key: 'euro', name: 'Euro', group: 'currency', unit: 'ETB', decimals: 2, start: 200, step: 0.35, onBoard: true },
+  { key: 'pound', name: 'British pound', group: 'currency', unit: 'ETB', decimals: 2, start: 250, step: 0.4, onBoard: false },
   { key: 'index', name: 'Sample Share Index', group: 'shares', unit: 'points', decimals: 1, start: 1000, step: 0.8, onBoard: true },
   { key: 'banks', name: 'Sample Banks Index', group: 'shares', unit: 'points', decimals: 1, start: 500, step: 0.9, onBoard: false },
   { key: 'makers', name: 'Sample Makers Index', group: 'shares', unit: 'points', decimals: 1, start: 750, step: 1, onBoard: false },

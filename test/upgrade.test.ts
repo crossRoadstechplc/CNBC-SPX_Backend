@@ -27,7 +27,7 @@ test('004 keeps every existing video, like and comment', async () => {
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments') };
 
-  assert.deepEqual(await migrate(url), ['004_editorial.sql']);
+  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql']);
   assert.deepEqual(await migrate(url), []);
   const now = await read('content');
   assert.equal(now.length, 30);

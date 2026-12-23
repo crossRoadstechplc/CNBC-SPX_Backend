@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg';
 
 import { transaction, type Db } from '../db.ts';
 import { LEARN } from './learn.ts';
-import { FIGURES, FIVE, TERMS, TOPIC_FIGURES, VIDEO_TOPICS, WRITERS, type SampleArticle } from './lists.ts';
+import { DOLLAR, FIGURES, FIVE, TERMS, TOPIC_FIGURES, VIDEO_TOPICS, WRITERS, type SampleArticle } from './lists.ts';
 import { NEWS_A } from './news-a.ts';
 import { NEWS_B } from './news-b.ts';
 import { OPINION } from './opinion.ts';
@@ -115,6 +115,9 @@ async function add(client: PoolClient, now: number): Promise<Plan> {
       [id, values.map((_, day) => new Date(lastNoon - (DAYS - 1 - day) * 24 * HOUR)), values]);
   }
 
+  const { rows: [dollar] } = await client.query(`select id from figures where feed = 'usd_official'`);
+  const figureId = (key: string): string => (key === DOLLAR ? dollar.id : sampleId(`figure-${key}`));
+
   for (const a of ARTICLES) {
     const id = sampleId(`article-${a.key}`);
     const { rows: [video] } = await client.query(`select id from content where kind = 'video' and youtube_id = $1 order by created_at, id limit 1`, [a.video ?? null]);
@@ -127,13 +130,13 @@ async function add(client: PoolClient, now: number): Promise<Plan> {
     const link = (table: string, column: string, ids: string[]) => client.query(
       `insert into ${table} (article_id, ${column}, position) select $1, x.id, x.n from unnest($2::uuid[]) with ordinality as x (id, n)`, [id, ids]);
     await link('article_terms', 'term_id', a.terms.map((t) => termIds.get(t)!));
-    await link('article_figures', 'figure_id', a.figures.map((f) => sampleId(`figure-${f}`)));
+    await link('article_figures', 'figure_id', a.figures.map(figureId));
   }
 
   for (const [topic, keys] of Object.entries(TOPIC_FIGURES)) {
     const { rowCount } = await client.query(
       `insert into topic_figures (topic, figure_id, position) select $1, x.id, x.n from unnest($2::uuid[]) with ordinality as x (id, n)
-       where not exists (select 1 from topic_figures where topic = $1)`, [topic, keys.map((k) => sampleId(`figure-${k}`))]);
+       where not exists (select 1 from topic_figures where topic = $1)`, [topic, keys.map(figureId)]);
     if (rowCount) plan.topicsWithNewFigures.push(topic);
   }
 

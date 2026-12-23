@@ -1,5 +1,6 @@
 // A local copy of the whole API with sample content, for working on the web pages and the CMS.
 //   node test/preview.ts         starts it on http://localhost:4100 and keeps running; test/PREVIEW.md has the logins
+//   node test/preview.ts real-rates   the same, with exchange rates from the real service instead of a copy of one answer
 //   node test/preview.ts stop    stops it and removes its database
 // It has its own throwaway Postgres and reads no settings, so it cannot reach the live database or Google.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,8 +9,10 @@ import { createServer } from 'node:http';
 import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createPool, type Db } from '../src/db.ts';
+import { createRates } from '../src/rates.ts';
 import { addSamples } from '../src/samples/add.ts';
 import { databaseUrl, PREVIEW, requireLocal, startDatabase, stopDatabase } from './database.ts';
+import { startFakeRates } from './fake-rates.ts';
 
 const PORT = 4100;
 const URL_ = `http://localhost:${PORT}`;
@@ -77,14 +80,21 @@ writeFileSync(NOTES, NOT_READY);
 await startDatabase(PREVIEW);
 const url = requireLocal(databaseUrl(PREVIEW), PREVIEW);
 const db = createPool(url);
-const app = await createApp(loadConfig({
+const realRates = process.argv[2] === 'real-rates';
+const config = loadConfig({
+  RATES_URL: realRates ? '' : (await startFakeRates()).url,
   DATABASE_URL: url, AUTH_SECRET: 'only-for-the-preview-on-this-computer', API_URL: URL_, PORT: String(PORT),
   APP_URL: ORIGINS[0], WEB_ORIGINS: ORIGINS.slice(1).join(','), SESSION_TRANSPORT: 'bearer', UPLOADS_DIR: 'uploads/preview',
-}), db);
+});
+const rates = createRates(config, db);
+const app = await createApp(config, db, { rates });
 // Localhost only: the logins are written down in a file.
 const server = createServer(app);
 await new Promise<void>((resolve, reject) => server.once('error', reject).listen(PORT, 'localhost', resolve));
 await fill(db);
+const { problem } = await rates.refresh();
+if (problem) console.log(problem);
+rates.start();
 writeFileSync(PID, String(process.pid));
 writeFileSync(NOTES, `READY
 
@@ -107,6 +117,8 @@ Good to know:
 - getLearnPath always has all three levels. Homepage.start leaves out levels without explainers.
 - Homepage.blocks lists the visible blocks. The data of hidden blocks is empty.
 - For admins, getFigureHistory also works on hidden figures; its ids are the ones for adminDeleteFigureValue.
+- The US dollar and the bank rates ${realRates ? 'come from the real service' : 'are a copy of one real answer from 2026-12-23, and never change here'}.
+  The dollar is automatic: name, order, board and visibility can be changed, but not its values, unit, group or source.
 - Google login and YouTube captions are off here.
 `);
 console.log(`READY: ${URL_}, logins in test/PREVIEW.md`);

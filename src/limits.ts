@@ -16,6 +16,7 @@ export const LIMITS = {
   shareLoggedOut: [10, MINUTE],
   report: [30, MINUTE],
   search: [90, MINUTE],
+  ratesRefresh: [5, 5 * MINUTE],
   youtubePage: [60, 5 * MINUTE],
   youtubeAdmin: [60, MINUTE],
 } satisfies Record<string, [number, number]>;

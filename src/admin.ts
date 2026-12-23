@@ -33,7 +33,7 @@ const COLUMNS: Record<keyof Input, string> = {
 };
 const IDLE_UPLOAD_MS = 60_000;
 
-export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, maxBytes = MAX_BYTES): Router {
+export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, rates: Router, maxBytes = MAX_BYTES): Router {
   const router = express.Router();
   // Runs before any body is read. The moderation functions in the database check it again.
   router.use(async (req, res, next) => {
@@ -50,6 +50,7 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, m
     storage.remove(name).catch((error: Error) => console.error(`Could not remove video ${name}:`, error.message));
 
   router.use(editorialAdminRoutes(db, removeFile));
+  router.use(rates);
 
   router.get('/content', json(async (req) => listContent(db, 'created_at', req.query.cursor)));
 

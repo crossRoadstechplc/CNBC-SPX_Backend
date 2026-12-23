@@ -35,12 +35,15 @@ export const SUMMARY = `a.id, a.kind, a.topic, a.title, a.summary, a.image_url a
 export const LEARN_ORDER = 'a.learn_position nulls last, a.created_at, a.id';
 
 const FIGURE = `f.id, f.name, f.market_group as "group", f.unit, f.decimals, f.source, f.position, f.on_board as "onBoard",
-  f.visible, f.is_sample as "isSample", newest.value,
+  f.visible, f.is_sample as "isSample", f.feed is not null as automatic, newest.value,
   case when before.value <> 0 then round(((newest.value - before.value) / abs(before.value) * 100)::numeric, 2)::float8 end as "changePercent",
   ${isoTime('newest.as_of')} as "asOf"`;
 const FIGURE_FROM = `figures f
   left join lateral (select value, as_of from figure_values where figure_id = f.id order by as_of desc limit 1) newest on true
   left join lateral (select value from figure_values where figure_id = f.id order by as_of desc offset 1 limit 1) before on true`;
+
+/** What visitors may see. An automatic figure appears with its first value. */
+export const SHOWN = '(f.visible and (f.feed is null or exists (select 1 from figure_values where figure_id = f.id)))';
 
 /** `where` is fixed text from our own code, never input. */
 export async function readFigures(db: Pick<Db, 'query'>, where = 'true', values: unknown[] = [], order = 'f.position, f.name, f.id') {
@@ -51,7 +54,7 @@ export async function readTopics(db: Pick<Db, 'query'>, everything: boolean) {
   return (await db.query(
     `select t.slug, t.name, t.intro, t.visible, array(
        select x.figure_id from topic_figures x join figures f on f.id = x.figure_id
-       where x.topic = t.slug and ($1 or f.visible) order by x.position) as "figureIds"
+       where x.topic = t.slug and ($1 or ${SHOWN}) order by x.position) as "figureIds"
      from topics t where $1 or t.visible order by t.position`, [everything])).rows;
 }
 
@@ -83,7 +86,7 @@ export async function readArticle(db: Pick<Db, 'query'>, id: string, everything:
   const { rows: terms } = await db.query(
     `select t.id, t.term, t.meaning, t.is_sample as "isSample" from article_terms x join terms t on t.id = x.term_id
      where x.article_id = $1 order by x.position`, [id]);
-  const figures = await readFigures(db, 'f.id in (select figure_id from article_figures where article_id = $1) and ($2 or f.visible)',
+  const figures = await readFigures(db, 'f.id in (select figure_id from article_figures where article_id = $1) and ($2 or ' + SHOWN + ')',
     [id, everything], '(select position from article_figures where article_id = $1 and figure_id = f.id)');
   return { ...article, video: video ?? null, terms, figures };
 }
@@ -100,7 +103,7 @@ async function readTopicPage(db: Db, slug: string) {
   const topic = (await readTopics(db, false)).find((t) => t.slug === slug);
   if (!topic) return null;
   const [figures, articles, learn, videos] = await Promise.all([
-    readFigures(db, 'f.visible and f.id = any($1::uuid[])', [topic.figureIds], 'array_position($1::uuid[], f.id)'),
+    readFigures(db, `${SHOWN} and f.id = any($1::uuid[])`, [topic.figureIds], 'array_position($1::uuid[], f.id)'),
     listArticles(db, false, { kind: 'news', topic: slug }, undefined),
     readLearnPath(db, slug),
     listTopicVideos(db, slug, undefined),
@@ -169,7 +172,7 @@ export function editorialRoutes(db: Db, sessions: Sessions, limit: ReturnType<ty
   router.get('/learn', json(async () => readLearnPath(db)));
   router.get('/terms', json(async () => (await db.query(`select ${TERM} from terms order by lower(term), id`)).rows));
 
-  router.get('/figures', json(async () => readFigures(db, 'f.visible')));
+  router.get('/figures', json(async () => readFigures(db, SHOWN)));
   router.get('/figures/:id/history', json(async (req, res) => {
     if (!isId(req.params.id)) throw gone('figure');
     const { rows: [figure] } = await db.query('select visible from figures where id = $1', [req.params.id]);

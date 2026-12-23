@@ -2,6 +2,7 @@ import { createApp } from './app.ts';
 import { loadConfig, type Config } from './config.ts';
 import { createPool } from './db.ts';
 import { pendingMigrations } from './migrations.ts';
+import { createRates } from './rates.ts';
 
 function stop(message: string): never {
   console.error(message);
@@ -19,11 +20,13 @@ const db = createPool(config.databaseUrl);
 const pending = await pendingMigrations(db).catch((error: Error) => stop(`The database cannot be reached: ${error.message}`));
 if (pending.length) stop(`The database is missing ${pending.join(', ')}. Run "npm run migrate" first.`);
 
-const app = await createApp(config, db);
+const rates = createRates(config, db);
+const app = await createApp(config, db, { rates });
 const server = app.listen(config.port, '0.0.0.0', (error) => {
   if (error) stop(`Could not listen on port ${config.port}: ${error.message}`);
   console.log(`API ready on port ${config.port} (public address ${config.apiUrl}, ${config.sessionTransport} sessions, `
-    + `Google ${config.google ? 'on' : 'off'}, uploads ${config.s3 ? 'to S3' : config.production ? 'off' : 'to local disk'}).`);
+    + `Google ${config.google ? 'on' : 'off'}, exchange rates ${config.ratesUrl ? 'on' : 'off'}, uploads ${config.s3 ? 'to S3' : config.production ? 'off' : 'to local disk'}).`);
+  rates.start();
 });
 // Long enough for a 500 MB upload on a slow line. Stalled uploads are cut off much earlier (admin.ts).
 server.requestTimeout = 2 * 60 * 60 * 1000;
@@ -32,6 +35,7 @@ let stopping = false;
 function shutDown(signal: string) {
   if (stopping) return;
   stopping = true;
+  rates.stop();
   console.log(`${signal}: finishing open requests.`);
   // Hosts usually allow 30 seconds before they end the process by force.
   setTimeout(() => {

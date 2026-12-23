@@ -7,6 +7,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createPool } from '../src/db.ts';
+import { startFakeRates } from './fake-rates.ts';
 import { startGoogle } from './google.ts';
 import { requireLocal, startDatabase, stopDatabase, TEST_DATABASE_URL } from './database.ts';
 
@@ -27,12 +28,13 @@ const google = createServer((req, res) => {
 }).listen(googlePort, '127.0.0.1');
 
 const youtube = await startGoogle();
+const rates = await startFakeRates();
 await startDatabase();
 const db = createPool(requireLocal(TEST_DATABASE_URL));
 const app = await createApp(loadConfig({
   DATABASE_URL: TEST_DATABASE_URL, AUTH_SECRET: 'only-for-tests-on-this-computer-0000', API_URL: `http://localhost:${port}`,
   APP_URL: appUrl, WEB_ORIGINS: more.join(','), SESSION_TRANSPORT: transport, UPLOADS_DIR: 'uploads/test',
-  GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test',
+  GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test', RATES_URL: rates.url,
 }), db, { youtube: { google: youtube.urls } });
 const server = createServer((req, res: ServerResponse) => {
   const setHeader = res.setHeader.bind(res);
@@ -45,6 +47,7 @@ process.stdin.resume().on('end', async () => {
   server.closeAllConnections();
   server.close();
   google.close();
+  rates.close();
   await youtube.close();
   await db.end();
   stopDatabase();

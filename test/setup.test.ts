@@ -10,7 +10,7 @@ import { cleanUp, db, startServer } from './helpers.ts';
 
 after(() => cleanUp());
 
-const good = { DATABASE_URL: 'postgresql://x', AUTH_SECRET: 'x'.repeat(32) };
+const good = { DATABASE_URL: 'postgresql://x', AUTH_SECRET: 'x'.repeat(32), RATES_URL: 'off' };
 const live = { ...good, RENDER: 'true', RENDER_EXTERNAL_URL: 'https://api.onrender.com', APP_URL: 'http://localhost:8081' };
 
 test('settings are checked', () => {
