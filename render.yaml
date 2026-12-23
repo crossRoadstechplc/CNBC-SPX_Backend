@@ -12,7 +12,6 @@ services:
     # On a paid plan, move them to  preDeployCommand: npm run migrate  (the free plan has no pre-deploy step).
     startCommand: npm run migrate && exec node dist/index.js
     healthCheckPath: /health
-    maxShutdownDelaySeconds: 30
     envVars:
       - key: DATABASE_URL
         sync: false
