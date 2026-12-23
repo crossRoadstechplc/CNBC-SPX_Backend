@@ -15,6 +15,8 @@ export const LIMITS = {
   share: [30, MINUTE],
   shareLoggedOut: [10, MINUTE],
   report: [30, MINUTE],
+  youtubePage: [60, 5 * MINUTE],
+  youtubeAdmin: [60, MINUTE],
 } satisfies Record<string, [number, number]>;
 export type LimitName = keyof typeof LIMITS;
 

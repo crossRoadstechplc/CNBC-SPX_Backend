@@ -19,6 +19,8 @@ export interface Config {
   /** Where the client's address comes from: the socket, Cloudflare's header, or a number of trusted proxies. */
   trustProxy: 'none' | 'cloudflare' | number;
   google: { clientId: string; clientSecret: string } | null;
+  /** The only YouTube channel whose captions may be read. */
+  youtubeChannelId: string;
   s3: { bucket: string; endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
   uploadsDir: string;
 }
@@ -73,6 +75,9 @@ export function loadConfig(env: Env = process.env): Config {
   const clientSecret = get('GOOGLE_CLIENT_SECRET');
   if (!clientId !== !clientSecret) problems.push('Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither.');
 
+  const youtubeChannelId = get('YOUTUBE_CHANNEL_ID') ?? 'UCU0w9kN8GhATQQnSrPC46SA'; // CNBC Africa - SPX
+  if (!/^UC[A-Za-z0-9_-]{22}$/.test(youtubeChannelId)) problems.push('YOUTUBE_CHANNEL_ID must be a channel ID: UC and 22 more characters.');
+
   const s3Names = ['S3_BUCKET', 'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const;
   const s3Values = s3Names.map(get);
   const hasS3 = s3Values.every(Boolean);
@@ -88,6 +93,7 @@ export function loadConfig(env: Env = process.env): Config {
     sessionTransport: sessionTransport as Config['sessionTransport'],
     trustProxy,
     google: clientId && clientSecret ? { clientId, clientSecret } : null,
+    youtubeChannelId,
     s3: hasS3 ? { bucket: bucket!, endpoint: endpoint!, region: region!, accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! } : null,
     uploadsDir: get('UPLOADS_DIR') ?? 'uploads',
   };

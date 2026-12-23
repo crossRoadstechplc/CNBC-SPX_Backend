@@ -21,9 +21,9 @@ export interface CurrentUser {
 
 export type Sessions = ReturnType<typeof createSessions>;
 
-const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+export const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
 const CODE_LIFETIME_SECONDS = 60;
-const RANDOM = /^[A-Za-z0-9_-]{43}$/;
+export const RANDOM = /^[A-Za-z0-9_-]{43}$/;
 
 /** Only a path inside the app, so a link cannot send people to another site after signing in. */
 export function isInAppPath(path: unknown): path is string {
@@ -206,7 +206,7 @@ export function createSessions(config: Config, db: Db, auth: Auth) {
   return { currentUser, requireUser, requireAdmin, routes };
 }
 
-function readCookie(header: string | undefined, name: string): string | null {
+export function readCookie(header: string | undefined, name: string): string | null {
   const pair = header?.split(/;\s*/).find((c) => c.startsWith(`${name}=`));
   return pair ? pair.slice(name.length + 1) || null : null;
 }

@@ -44,13 +44,45 @@ refused (`error=account_not_linked` on the log in page) and the person logs in w
 register your address first and share the account with you later. The reverse is refused too: an address that uses
 Google cannot be registered with a password.
 
+## Transcripts from YouTube captions
+
+An admin makes a link in the app and sends it to the owner of the YouTube channel. The owner opens it, approves at Google, and
+from then on admins can fill the transcript field from a video's captions. The server only reads: `channels.list`, `captions.list`
+and `captions.download`.
+
+Set this up once in the Google Cloud console, in the project of the sign-in client:
+
+1. **APIs & Services > Library**: enable **YouTube Data API v3**.
+2. **Google Auth Platform > Clients**, the same web client: add the authorized redirect URI `<API_URL>/api/youtube/callback`, for
+   example `https://<service>.onrender.com/api/youtube/callback`, and `http://localhost:4000/api/youtube/callback` to try it locally.
+3. **Google Auth Platform > Data Access**: add the scope `https://www.googleapis.com/auth/youtube.force-ssl`. Google has no
+   narrower one that allows reading captions, so its screen mentions managing the YouTube account.
+4. **Google Auth Platform > Audience**: while the status is **Testing**, add the Google account that will approve as a test user.
+   Approvals made while in Testing **stop after 7 days**. For a lasting one, publish the app (**In production**) first and approve
+   after that. Until Google has verified the app for this scope, its screen shows a warning.
+
+Then make a link **in the live app**, not in one that uses the API on your computer: the link and the stored approval belong to
+the server that made them. A link works once, for 7 days, and a new one cancels the one before. Opening it does not use it up.
+The approval must come from the channel's own account. Google does not let people who were invited to manage a channel use this.
+
+The approval ends when the owner removes it in their Google Account, when an admin disconnects, when it is not used for 6 months,
+or after 7 days in Testing. The app then says so; send a new link. It is stored encrypted with a key made from `AUTH_SECRET`, so
+after changing `AUTH_SECRET` a new link is needed too. A server with another `AUTH_SECRET` on the same database, such as your
+computer next to Render, cannot use or remove it, and leaves it as it is.
+
+Google ends *everything* an account has given this project when one approval is revoked. So an approval that is replaced, or a
+wrong channel chosen while another approval is in use, is not revoked, only forgotten. After disconnecting, Google may ask that
+person for consent again when signing in.
+
+Each draft uses about 250 of the 10,000 units that Google gives a project per day, so about 40 drafts. They reset at midnight Pacific time.
+
 ## Go live on Render
 
 1. Push this folder as the root of its own repository. `.gitignore` keeps `.env`, uploads and logs out; check with `git status` first.
 2. In Render: **New > Blueprint**, and choose the repository. Render reads `render.yaml`.
 3. Fill in the values it asks for (table below) and create the service. Each start runs the migrations first, then the server.
 4. Copy the service's address, such as `https://cnbc-spx-api.onrender.com`, and open `/health` there.
-5. Add the redirect URI from the Google table above, with that address.
+5. Add the redirect URI from the Google table above, with that address, and the one for YouTube captions.
 6. In the web app's `.env.local`, set `EXPO_PUBLIC_API_URL` to that address and restart Expo. The mobile app uses the same value.
 7. Check that visitors are told apart, which the per-address limits depend on. While logged out, share a video 11 times
    within a minute: the 11th must be refused. From another network (a phone on mobile data) sharing must still work.
@@ -61,6 +93,7 @@ Google cannot be registered with a password.
 | `DATABASE_URL_UNPOOLED` | The same page with pooling switched off; used by migrations |
 | `AUTH_SECRET` | Render generates it. Changing it signs everybody out |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud console, the web client |
+| `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions may be read. Default: CNBC Africa - SPX |
 | `APP_URL` | The web app's address. `http://localhost:8081` while testing |
 | `WEB_ORIGINS` | Optional: more web addresses, separated by commas |
 | `SESSION_TRANSPORT` | `bearer` while the web app is on another site than the API |

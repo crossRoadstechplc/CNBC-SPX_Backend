@@ -67,6 +67,8 @@ describe('non-admins', () => {
       ['DELETE', `/api/admin/content/${publicId}`], ['POST', '/api/admin/videos?fileName=a.mp4', new Uint8Array(100)],
       ['GET', '/api/admin/reports'], ['PUT', `/api/admin/comments/${publicComment}/hidden`, { hidden: true }],
       ['DELETE', `/api/admin/comments/${publicComment}/reports`], ['POST', `/api/admin/comments/${publicComment}/ban-author`],
+      ['GET', '/api/admin/youtube/connection'], ['DELETE', '/api/admin/youtube/connection'],
+      ['POST', '/api/admin/youtube/invites'], ['POST', '/api/admin/youtube/transcript', { youtubeId: 'aqz-KE-bpKQ' }],
       ['GET', '/api/admin/nothing-here'],
     ];
     for (const [method, route, body] of calls) {

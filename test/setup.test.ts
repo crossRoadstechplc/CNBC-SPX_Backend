@@ -16,6 +16,7 @@ const live = { ...good, RENDER: 'true', RENDER_EXTERNAL_URL: 'https://api.onrend
 test('settings are checked', () => {
   assert.deepEqual(loadConfig(good).webOrigins, ['http://localhost:8081']);
   assert.equal(loadConfig(good).trustProxy, 'none');
+  assert.equal(loadConfig(good).youtubeChannelId, 'UCU0w9kN8GhATQQnSrPC46SA');
   const config = loadConfig({ ...live, WEB_ORIGINS: 'https://a.example, https://b.example/', PORT: '10000' });
   assert.deepEqual([config.production, config.apiUrl, config.port, config.trustProxy], [true, 'https://api.onrender.com', 10000, 'cloudflare']);
   assert.deepEqual(config.webOrigins, ['http://localhost:8081', 'https://a.example', 'https://b.example']);
@@ -26,6 +27,7 @@ test('settings are checked', () => {
     [{ ...live, APP_URL: '' }, /APP_URL/], [{ ...live, WEB_ORIGINS: 'http://a.example' }, /WEB_ORIGINS/],
     [{ ...live, API_URL: 'http://localhost:4000' }, /API_URL/], [{ ...good, SESSION_TRANSPORT: 'none' }, /SESSION_TRANSPORT/],
     [{ ...good, TRUST_PROXY: 'true' }, /TRUST_PROXY/], [{ ...good, GOOGLE_CLIENT_ID: 'x' }, /GOOGLE/], [{ ...good, S3_BUCKET: 'x' }, /S3/],
+    [{ ...good, YOUTUBE_CHANNEL_ID: '@spx' }, /YOUTUBE_CHANNEL_ID/],
   ];
   for (const [env, message] of bad) assert.throws(() => loadConfig(env), message);
 });

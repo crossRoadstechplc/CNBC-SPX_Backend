@@ -11,11 +11,13 @@ import { originGuard } from './http.ts';
 import { createLimits, type LimitName } from './limits.ts';
 import { createSessions } from './session.ts';
 import { createStorage, typeOf } from './storage.ts';
+import { createYouTube, type YouTubeOptions } from './youtube.ts';
 
 export interface AppOptions {
   /** For tests. */
   limits?: Partial<Record<LimitName, number>>;
   maxUploadBytes?: number;
+  youtube?: YouTubeOptions;
 }
 
 const HEALTH_CACHE_MS = 15_000;
@@ -25,6 +27,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   const sessions = createSessions(config, db, auth);
   const { storage, local } = await createStorage(config);
   const limit = createLimits(config, options.limits);
+  const youtube = createYouTube(config, db, sessions, limit, options.youtube);
 
   const app = express();
   app.disable('x-powered-by');
@@ -42,6 +45,9 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
     if (!ok) health = null;
     res.set('Cache-Control', 'no-store').status(ok ? 200 : 503).json({ status: ok ? 'ok' : 'database unavailable' });
   });
+
+  // Pages of the API itself, not calls from the web app, so they have their own check, limit and error page.
+  app.use('/api/youtube', youtube.publicRoutes());
 
   app.use(originGuard(config));
   app.use(limit('all'));
@@ -67,6 +73,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   });
   app.use('/api', sessions.routes(limit));
   app.use('/api', contentRoutes(db, sessions, storage, limit));
+  app.use('/api/admin/youtube', youtube.adminRoutes());
   app.use('/api/admin', adminRoutes(db, sessions, storage, options.maxUploadBytes));
 
   app.use(() => {
