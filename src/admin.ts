@@ -4,13 +4,17 @@ import { z } from 'zod';
 
 import { CONTENT, isId, listContent, listReported, requireId } from './content.ts';
 import { transaction, type Db } from './db.ts';
+import { editorialAdminRoutes } from './editorial-admin.ts';
 import { ApiError } from './errors.ts';
+import { topicSlug } from './editorial.ts';
 import { json, parse } from './http.ts';
 import type { Sessions } from './session.ts';
 import { MAX_BYTES, newVideoName, videoCheck, type VideoStorage } from './storage.ts';
 
 const text = (max: number) => z.string().max(max).transform((s) => s.trim());
 const input = z.strictObject({
+  topic: topicSlug.nullable().optional(),
+  isSample: z.boolean().optional(),
   title: text(1000),
   caption: text(20_000),
   synopsis: text(100_000),
@@ -23,6 +27,7 @@ const input = z.strictObject({
 type Input = z.output<typeof input>;
 
 const COLUMNS: Record<keyof Input, string> = {
+  topic: 'topic', isSample: 'is_sample',
   title: 'title', caption: 'caption', synopsis: 'synopsis', transcript: 'transcript', source: 'source',
   youtubeId: 'youtube_id', videoPath: 'video_path', visibility: 'visibility',
 };
@@ -44,11 +49,13 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, m
   const removeFile = (name: string) =>
     storage.remove(name).catch((error: Error) => console.error(`Could not remove video ${name}:`, error.message));
 
+  router.use(editorialAdminRoutes(db, removeFile));
+
   router.get('/content', json(async (req) => listContent(db, 'created_at', req.query.cursor)));
 
   router.get('/content/:id', json(async (req) => {
     if (!isId(req.params.id)) throw gone();
-    const { rows: [row] } = await db.query(`select ${CONTENT} from content where id = $1`, [req.params.id]);
+    const { rows: [row] } = await db.query(`select ${CONTENT} from content where id = $1 and kind = 'video'`, [req.params.id]);
     if (!row) throw gone();
     return row;
   }));
@@ -56,7 +63,7 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, m
   router.post('/content', body, json(async (req) => {
     const values = parse(input, req.body);
     await requireFile(values.videoPath);
-    const names = Object.keys(values) as (keyof Input)[];
+    const names = (Object.keys(values) as (keyof Input)[]).filter((n) => values[n] !== undefined);
     const { rows: [row] } = await db.query(
       `insert into content (${names.map((n) => COLUMNS[n]).join(', ')}) values (${names.map((_, i) => `$${i + 1}`).join(', ')})
        returning ${CONTENT}`, names.map((n) => values[n]));
@@ -69,7 +76,7 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, m
     const values = parse(input.partial(), req.body);
     const names = (Object.keys(values) as (keyof Input)[]).filter((n) => values[n] !== undefined);
     const { before, row } = await transaction(db, async (client) => {
-      const { rows: [old] } = await client.query('select video_path from content where id = $1 for update', [id]);
+      const { rows: [old] } = await client.query(`select video_path from content where id = $1 and kind = 'video' for update`, [id]);
       if (!old) throw gone();
       if (values.videoPath !== old.video_path) await requireFile(values.videoPath);
       const { rows: [updated] } = names.length
@@ -85,7 +92,7 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, m
 
   router.delete('/content/:id', json(async (req) => {
     if (!isId(req.params.id)) throw gone();
-    const { rows: [row] } = await db.query('delete from content where id = $1 returning video_path', [req.params.id]);
+    const { rows: [row] } = await db.query(`delete from content where id = $1 and kind = 'video' returning video_path`, [req.params.id]);
     if (!row) throw gone();
     if (row.video_path) await removeFile(row.video_path);
   }));

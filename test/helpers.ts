@@ -8,20 +8,29 @@ import path from 'node:path';
 
 import { createApp, type AppOptions } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
-import { createPool } from '../src/db.ts';
+import { createPool, type Db } from '../src/db.ts';
+import { migrate } from '../src/migrations.ts';
 import { TEST_DATABASE_URL, requireLocal } from './database.ts';
 
 export const ORIGIN = 'http://localhost:8081';
 export const GOOGLE_ID = 'test-client.apps.googleusercontent.com';
 const SECRET = randomBytes(32).toString('hex');
-export const PLENTY = { all: 1e6, signIn: 1e6, like: 1e6, comment: 1e6, share: 1e6, shareLoggedOut: 1e6, report: 1e6, youtubePage: 1e6, youtubeAdmin: 1e6 };
+export const PLENTY = { all: 1e6, signIn: 1e6, like: 1e6, comment: 1e6, share: 1e6, shareLoggedOut: 1e6, report: 1e6, search: 1e6, youtubePage: 1e6, youtubeAdmin: 1e6 };
 
 /** Direct database access. Only for preparing data, checking stored values and cleaning up. */
 export const db = createPool(requireLocal(TEST_DATABASE_URL));
 
-export interface TestServer { url: string; close(): Promise<void>; uploads: string }
+/** An empty database of its own, for tests about things there is only one of, such as the homepage. */
+export async function ownDatabase(name: string, migrated = true): Promise<{ url: string; pool: Db }> {
+  await db.query(`create database ${name}`);
+  const url = requireLocal(TEST_DATABASE_URL.replace(/\/postgres$/, `/${name}`));
+  if (migrated) await migrate(url);
+  return { url, pool: createPool(url) };
+}
 
-export async function startServer(env: Record<string, string> = {}, options: AppOptions = {}): Promise<TestServer> {
+export interface TestServer { db: Db; url: string; close(): Promise<void>; uploads: string }
+
+export async function startServer(env: Record<string, string> = {}, options: AppOptions = {}, pool: Db = db): Promise<TestServer> {
   const uploads = await mkdtemp(path.join(tmpdir(), 'cnbc-spx-test-'));
   let app: Awaited<ReturnType<typeof createApp>>;
   const server: Server = createServer((req, res) => app(req, res));
@@ -32,9 +41,9 @@ export async function startServer(env: Record<string, string> = {}, options: App
     GOOGLE_CLIENT_ID: GOOGLE_ID, GOOGLE_CLIENT_SECRET: 'test-only', ...env,
   });
   requireLocal(config.databaseUrl);
-  app = await createApp(config, db, { ...options, limits: { ...PLENTY, ...options.limits } });
+  app = await createApp(config, pool, { ...options, limits: { ...PLENTY, ...options.limits } });
   return {
-    url, uploads,
+    db: pool, url, uploads,
     async close() {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
@@ -120,7 +129,7 @@ export async function member(server: TestServer, name: string, options: { admin?
   await caller.call('POST', '/api/session/sign-up', { email: caller.email, password: caller.password, displayName: name });
   caller.id = (await caller.call('GET', '/api/session')).user.id;
   track.user(caller.id);
-  if (options.admin) await db.query('update profiles set is_admin = true where id = $1', [caller.id]);
+  if (options.admin) await server.db.query('update profiles set is_admin = true where id = $1', [caller.id]);
   return caller;
 }
 

@@ -6,6 +6,7 @@ import { createAuth } from './auth.ts';
 import type { Config } from './config.ts';
 import { contentRoutes } from './content.ts';
 import type { Db } from './db.ts';
+import { editorialRoutes } from './editorial.ts';
 import { ApiError, toApiError } from './errors.ts';
 import { originGuard } from './http.ts';
 import { createLimits, type LimitName } from './limits.ts';
@@ -79,6 +80,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   });
   app.use('/api', sessions.routes(limit));
   app.use('/api', contentRoutes(db, sessions, storage, limit));
+  app.use('/api', editorialRoutes(db, sessions, limit));
   app.use('/api/admin/youtube', youtube.adminRoutes());
   app.use('/api/admin', adminRoutes(db, sessions, storage, options.maxUploadBytes));
 

@@ -29,6 +29,8 @@
     "start": "node --env-file-if-exists=.env dist/index.js",
     "migrate": "node --env-file-if-exists=.env src/migrate.ts",
     "make-admin": "node --env-file-if-exists=.env src/make-admin.ts",
+    "add-samples": "node --env-file-if-exists=.env src/add-samples.ts",
+    "preview": "node test/preview.ts",
     "test": "node test/run.ts",
     "typecheck": "tsc"
   }

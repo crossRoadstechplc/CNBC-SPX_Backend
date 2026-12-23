@@ -17,6 +17,9 @@ Needs Node 24. Docker is needed only for the tests.
 | --- | --- |
 | `npm run migrate` | Applies missing files from `migrations/`, all or nothing. Safe to repeat. Never edit an applied file; add a new one. |
 | `npm run make-admin -- <email>` | Makes an existing account an admin, in the database that `DATABASE_URL` points to. |
+| `npm run add-samples -- --dry-run` | Shows what the next command would do, and changes nothing. |
+| `npm run add-samples` | Adds the temporary content, in the database that `DATABASE_URL` points to. Safe to repeat. |
+| `npm run preview` | A local copy with sample content on http://localhost:4100, in its own throwaway Postgres (`cnbc-spx-preview-db`, port 55433). Logins: `test/PREVIEW.md`. Stop it with `node test/preview.ts stop`. |
 | `npm test` | Starts a throwaway Postgres 18 in Docker (`cnbc-spx-test-db`, port 55432), tests over real HTTP, removes it. Never uses any other database. |
 | `npm run typecheck` | Type check, tests included. |
 
@@ -121,15 +124,44 @@ app and the API then share a domain (`example.com` and `api.example.com`), set `
   `SameSite=None` cookies. The web app keeps a token in `localStorage` and sends it itself, and the server ignores
   cookies. A script injected into the web app could read that token, so prefer `cookie` once both share a domain.
 - Mobile apps always get a token.
+- Google sign-in in the mobile app opens `/api/google/start?next=<path>&challenge=<challenge>&app=1` in the phone's browser and always
+  ends at `cnbcspx://login?code=<code>` or `cnbcspx://login?error=<short code>`. That address is fixed in `src/session.ts`. Another app
+  can claim the same `cnbcspx:` scheme, so the code is useless without the secret of the app that started, works once and
+  for one minute. The browser is given no session. No extra Google setting is needed.
 - CSRF: requests that change something are refused unless they come from `APP_URL` or `WEB_ORIGINS`, or from a caller that
   is not a web page. A cookie counts only together with one of those origins.
 - After Google sign-in in `bearer` mode, the web app receives a code that works once, for one minute, and only with a secret kept
   in the tab that started the sign-in.
 
+## Deleting an account
+
+`GET /api/session/account` answers `{ hasPassword, recentLogin }`, and `POST /api/session/delete-account` with `{ password }` or `{}`
+deletes the caller's own account. It needs the password, or a login of less than 10 minutes ago. The profile, sessions, likes,
+comments, reports and blocks go at once and for good, and the counters follow. Share counts stay, since they name nobody. The last
+admin is refused. Nothing remembers a deleted account, so a banned person can register again.
+
+## Topics, articles and the homepage
+
+`migrations/004_editorial.sql` adds them. Articles are rows of `content` with another `kind` than `video`, so likes, shares, comments
+and reports work with their ids unchanged. Any new query about videos must say `kind = 'video'`.
+
+- **Homepage.** An admin edits a draft, and publishing copies it. Empty places, and chosen items that are private or deleted, are filled
+  with the newest public ones when the page is read. A headline and times chosen for one video are not used for another. The preview shows
+  exactly what visitors would see, so private items are missing there too.
+- Nothing on these pages is cached, so an item that is made private is gone at once.
+- Lists of videos on the homepage, on topic pages and in search leave `transcript` empty, because transcripts can be very long.
+- Article text is plain text with the few marks described in the app's `src/lib/types.ts`. HTML and links without `https://` are refused.
+- Hidden figures are left out of every public answer. Only admins can read their history.
+
+**Temporary content.** `npm run add-samples` adds 24 news stories, 6 opinion pieces, 9 explainers, 20 words, 12 figures with 60 days of
+values and 4 writers. The texts are in `src/samples/`. All of it is invented, says so and is marked as a sample. The command never changes a row that
+is already there. It also gives topics without figures some sample ones, fills "Today in five" when it is empty, and sets the topic of
+the real videos listed in `src/samples/lists.ts` when they have none. An admin can remove all samples in the app; the topics of the real videos stay.
+
 ## Limits
 
 Each account: 5 comments, 10 shares, 10 reports, 30 blocks and 60 likes a minute (`migrations/002_app.sql`). Each network address has
-wider limits, and 10 shares a minute when logged out (`src/limits.ts`). Those are counted in memory, so with several
+wider limits, 90 searches, and 10 shares a minute when logged out (`src/limits.ts`). Those are counted in memory, so with several
 servers each counts separately.
 
 ## Local only

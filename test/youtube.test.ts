@@ -76,8 +76,6 @@ const connect = async (by = admin) => {
 test('from link to transcript', async () => {
   assert.deepEqual(await connection(), { status: 'not_connected', channelTitle: null, connectedAt: null });
   await rejects(draft(), 'invalid', /not connected/);
-  const counts = async () => (await db.query('select (select count(*) from "user") u, (select count(*) from session) s, (select count(*) from account) a')).rows[0];
-  const people = await counts();
 
   const made = await admin.call('POST', '/api/admin/youtube/invites');
   assert.match(made.url, new RegExp(`^${server.url}/api/youtube/invite/[\\w-]{43}$`));
@@ -112,7 +110,8 @@ test('from link to transcript', async () => {
   assert.equal(done.status, 200);
   assert.match(done.data, /all done/);
   assert.equal(owner.cookies.size, 0, 'no session and no leftover cookie');
-  assert.deepEqual(await counts(), people);
+  // Other test files add people meanwhile, all with such an address.
+  assert.equal((await db.query(`select 1 from "user" where email not like 'test-%@local.test'`)).rowCount, 0, 'no user is made');
   const now = await connection();
   assert.deepEqual([now.status, now.channelTitle], ['connected', 'CNBC Africa - SPX']);
   assert.ok(Date.now() - Date.parse(now.connectedAt) < 60_000);

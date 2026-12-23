@@ -5,10 +5,12 @@ import { COOKIE_PREFIX } from './auth.ts';
 import type { Config } from './config.ts';
 import { ApiError, CHECK_VALUES } from './errors.ts';
 
+/** A message written into the schema wins; anything else that is wrong gets the general one. */
 export function parse<T extends z.ZodType>(schema: T, value: unknown, message = CHECK_VALUES): z.output<T> {
-  const result = schema.safeParse(value);
-  if (!result.success) throw new ApiError('invalid', message);
-  return result.data;
+  const result = schema.safeParse(value, { error: () => message });
+  if (result.success) return result.data;
+  const messages = result.error.issues.map((issue) => issue.message);
+  throw new ApiError('invalid', messages.find((m) => m !== message) ?? message);
 }
 
 /** Sends the result as JSON, or an empty answer. Express 5 passes rejected promises to the error handler. */

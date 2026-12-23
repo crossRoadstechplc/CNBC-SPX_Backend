@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
+import { EDITORIAL_ADMIN_ROUTES } from './editorial-routes.ts';
 import { Caller, cleanUp, db, makeComment, makeContent, member, rejects, startServer, stored, youtubeInput, type TestServer } from './helpers.ts';
 
 let server: TestServer;
@@ -70,6 +71,7 @@ describe('non-admins', () => {
       ['GET', '/api/admin/youtube/connection'], ['DELETE', '/api/admin/youtube/connection'],
       ['POST', '/api/admin/youtube/invites'], ['POST', '/api/admin/youtube/transcript', { youtubeId: 'aqz-KE-bpKQ' }],
       ['GET', '/api/admin/nothing-here'],
+      ...EDITORIAL_ADMIN_ROUTES,
     ];
     for (const [method, route, body] of calls) {
       const { status, data } = await caller.send(method, route, body);

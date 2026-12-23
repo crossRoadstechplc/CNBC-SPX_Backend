@@ -86,6 +86,7 @@ test('CSRF: no state-changing route accepts the cookie from anywhere but the app
     ['PUT', `/api/content/${id}/like`, { liked: true }], ['POST', `/api/content/${id}/shares`], ['POST', `/api/content/${id}/comments`, { body: 'x' }],
     ['DELETE', `/api/comments/${comment.id}`], ['POST', `/api/comments/${comment.id}/reports`, { reason: 'x' }],
     ['POST', `/api/comments/${comment.id}/block-author`], ['POST', '/api/session/sign-out'],
+    ['POST', '/api/session/delete-account', { password: admin.password }],
     ['POST', '/api/session/sign-in', { email: admin.email, password: admin.password }],
     ['POST', '/api/session/sign-up', { email: 'test-csrf@local.test', password: 'long-enough', displayName: 'x' }],
     ['POST', '/api/admin/content', {}], ['PATCH', `/api/admin/content/${id}`, { title: 'x' }], ['DELETE', `/api/admin/content/${id}`],
@@ -233,6 +234,120 @@ test('Google sign-in across sites hands over a code that works once, for the pag
   await rejects(new Caller(remote).call('POST', '/api/session/exchange', late), 'invalid');
   assert.equal((await visitGoogle(remote, '/')).start.status, 400, 'a challenge is required');
   assert.equal((await new Caller(server).send('GET', '/api/google/finish?next=/')).status, 404, 'cookie servers have no such page');
+});
+
+/** Like expo-web-browser on a phone: the system browser opens the start page, and the app gets the last address. */
+async function visitForApp(target: TestServer, verifier: string, browser = new Caller(target, null)) {
+  const start = await browser.send('GET', `/api/google/start?${new URLSearchParams({ next: '/watch/1', challenge: challengeFor(verifier), app: '1' })}`);
+  return { browser, google: new URL(start.headers.get('location')!) };
+}
+const random = () => randomBytes(32).toString('base64url');
+
+test('Google sign-in for the mobile app, whichever way the web app signs in', async () => {
+  for (const target of [server, remote]) {
+    googleAnswers(googleProfile());
+    const verifier = random();
+    // Somebody may already use the website in the phone's browser.
+    const browser = new Caller(target, null);
+    browser.cookies.set('cnbc-spx.session_token', 'the-website');
+    const { google } = await visitForApp(target, verifier, browser);
+    assert.equal(google.searchParams.get('redirect_uri'), `${target.url}/api/auth/callback/google`);
+    const step = await browser.send('GET', `/api/auth/callback/google?${new URLSearchParams({ state: google.searchParams.get('state')!, code: 'abc' })}`);
+    assert.equal(step.status, 302);
+    const back = step.headers.get('location')!;
+    assert.match(back, /^cnbcspx:\/\/login\?code=[\w-]{43}$/);
+    assert.ok(!step.headers.getSetCookie().some((c) => c.includes('session_token')), 'the browser gets no session');
+    assert.equal(browser.cookies.get('cnbc-spx.session_token'), 'the-website', 'and keeps its own');
+
+    const code = new URL(back).searchParams.get('code')!;
+    const phone = new Caller(target, null);
+    assert.match((await phone.call('POST', '/api/session/exchange', { code, verifier })).token, /./);
+    assert.equal(phone.cookies.size, 0);
+    const { user } = await phone.call('GET', '/api/session');
+    track.user(user.id);
+    assert.equal(user.displayName, 'Ada Lovelace');
+    await phone.like(publicId);
+    await rejects(new Caller(target, null).call('POST', '/api/session/exchange', { code, verifier }), 'invalid', /expired/);
+  }
+});
+
+test('a code caught by another app is useless, and ends after a minute', async () => {
+  googleAnswers(googleProfile());
+  for (const target of [server, remote]) {
+    const attempt = async () => {
+      const verifier = random();
+      const { browser, google } = await visitForApp(target, verifier);
+      const back = await returnFromGoogle(browser, google);
+      return { verifier, code: back.searchParams.get('code')! };
+    };
+    const exchange = (input: object, origin: string | null = null) => new Caller(target, origin).call('POST', '/api/session/exchange', input);
+    const caught = await attempt();
+    await rejects(exchange({ code: caught.code, verifier: random() }), 'invalid');
+    await rejects(exchange({ code: caught.code }), 'invalid');
+    await rejects(exchange(caught), 'invalid');
+    // Login CSRF: somebody else's code does not fit the secret of the sign-in that this app started.
+    const [mine, theirs] = [await attempt(), await attempt()];
+    await rejects(exchange({ code: theirs.code, verifier: mine.verifier }), 'invalid');
+    const late = await attempt();
+    await db.query("update login_codes set expires_at = now() - interval '1 second'");
+    await rejects(exchange(late), 'invalid');
+  }
+  const verifier = random();
+  const { browser, google } = await visitForApp(server, verifier);
+  const code = (await returnFromGoogle(browser, google)).searchParams.get('code')!;
+  await rejects(new Caller(server).call('POST', '/api/session/exchange', { code, verifier }), 'invalid');
+  await new Caller(server, null).call('POST', '/api/session/exchange', { code, verifier });
+  track.user((await stored('"user"', 'name', 'Ada Lovelace')).at(-1)!.id);
+});
+
+test('the app sign-in cannot be sent elsewhere, and failures go to the app', async () => {
+  const start = (query: object, target = server) => new Caller(target, null).send('GET', `/api/google/start?${new URLSearchParams({ next: '/', ...query })}`);
+  const challenge = challengeFor(random());
+  for (const query of [{ app: '1' }, { app: '1', challenge: 'short' }, { app: 'cnbcspx://evil', challenge }, { app: '', challenge }, { app: 'https://evil.test', challenge }]) {
+    for (const target of [server, remote]) assert.equal((await start(query, target)).status, 400);
+  }
+  for (const target of [server, remote]) {
+    const denied = await visitForApp(target, random());
+    const evil = { callbackURL: 'https://evil.test', redirect: 'evil://x' };
+    assert.equal((await returnFromGoogle(denied.browser, denied.google, { error: 'access_denied', ...evil })).href, 'cnbcspx://login?error=access_denied');
+    const odd = await visitForApp(target, random());
+    assert.equal((await returnFromGoogle(odd.browser, odd.google, { error: 'a&code=<b>' })).href, 'cnbcspx://login?error=failed');
+    const elsewhere = await visitForApp(target, random());
+    const mismatch = await returnFromGoogle(new Caller(target, null), elsewhere.google);
+    assert.ok(mismatch.searchParams.get('error') && !mismatch.searchParams.get('code'), 'needs the browser that started');
+
+    const squatter = await member(target, 'Squatter');
+    googleAnswers(googleProfile({ email: squatter.email }));
+    const { browser, google } = await visitForApp(target, random());
+    assert.equal((await returnFromGoogle(browser, google)).href, 'cnbcspx://login?error=account_not_linked');
+  }
+  const off = await startServer({ GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' });
+  try {
+    assert.equal((await start({ app: '1', challenge }, off)).headers.get('location'), 'cnbcspx://login?error=google_unavailable');
+  } finally {
+    await off.close();
+  }
+});
+
+test('a native app, without an Origin header, can do everything with its token', async () => {
+  for (const target of [server, remote]) {
+    const phone = await member(target, 'Phone', { origin: null });
+    const first = phone.token;
+    const comment = await phone.comment(publicId, 'native');
+    assert.ok((await phone.comments(publicId)).items.find((c: any) => c.id === comment.id).isMine);
+    await phone.deleteComment(comment.id);
+    assert.equal((await phone.like(publicId)).liked, true);
+    assert.equal(await phone.hasLiked(publicId), true);
+    assert.equal((await phone.like(publicId, false)).liked, false);
+    assert.ok((await phone.share(publicId)).shareCount > 0);
+    await phone.call('POST', '/api/session/sign-out');
+    assert.equal((await phone.call('GET', '/api/session')).user, null);
+    phone.token = null;
+    await phone.call('POST', '/api/session/sign-in', { email: phone.email, password: phone.password });
+    assert.ok(phone.token && phone.token !== first);
+    await phone.like(publicId);
+    assert.equal(phone.cookies.size, 0);
+  }
 });
 
 test('Google sign-in only returns to a page inside the app', async () => {

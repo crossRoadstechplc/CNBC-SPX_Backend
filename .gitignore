@@ -8,3 +8,5 @@ logs/
 .env.*
 !.env.example
 .DS_Store
+# Written by test/preview.ts: logins that work only on this computer.
+test/PREVIEW.md

@@ -19,9 +19,14 @@ export function requireId(value: unknown): string {
 }
 
 // The names on the right are the ones in the app's types. Author IDs are deliberately not among them.
-export const CONTENT = `id, title, caption, synopsis, transcript, source, youtube_id as "youtubeId", video_path as "videoPath",
+// CONTENT is for videos only: every query with it must also say kind = 'video'.
+const content = (transcript: string) => `id, topic, is_sample as "isSample", title, caption, synopsis, ${transcript}, source,
+  youtube_id as "youtubeId", video_path as "videoPath",
   visibility, like_count as "likeCount", share_count as "shareCount", comment_count as "commentCount",
   ${isoTime('created_at')} as "createdAt", ${isoTime('published_at')} as "publishedAt"`;
+export const CONTENT = content('transcript');
+/** For pages that show many cards at once: transcripts can be very long, and only the video's own page shows them. */
+export const CONTENT_CARD = content("'' as transcript");
 export const COMMENT = `id, content_id as "contentId", author_name as "authorName", false as "isGuest", is_mine as "isMine",
   body, hidden, ${isoTime('created_at')} as "createdAt"`;
 
@@ -32,8 +37,9 @@ export function parseCursor(cursor: unknown): [string | null, string | null] {
   return [match[1]!, match[2]];
 }
 
+export const PAGE_LIMIT = PAGE_SIZE + 1;
 /** Rows were fetched with one extra, which only tells whether there is a next page. */
-function toPage<R extends { id: string }>(rows: R[], time: keyof R) {
+export function toPage<R extends { id: string }>(rows: R[], time: keyof R) {
   const items = rows.slice(0, PAGE_SIZE);
   const last = items.at(-1);
   return { items, nextCursor: last && rows.length > PAGE_SIZE ? `${String(last[time])}|${last.id}` : null };
@@ -42,7 +48,7 @@ function toPage<R extends { id: string }>(rows: R[], time: keyof R) {
 export async function listContent(db: Db, order: 'published_at' | 'created_at', cursor: unknown) {
   const { rows } = await db.query(
     `select ${CONTENT} from content
-     where ${order === 'published_at' ? "visibility = 'public'" : 'true'}
+     where kind = 'video' and ${order === 'published_at' ? "visibility = 'public'" : 'true'}
        and ($1::timestamptz is null or (content.${order}, content.id) < ($1::timestamptz, $2::uuid))
      order by content.${order} desc, content.id desc limit ${PAGE_SIZE + 1}`, parseCursor(cursor));
   return toPage(rows, order === 'published_at' ? 'publishedAt' : 'createdAt');
@@ -57,7 +63,8 @@ export async function listComments(db: Db, userId: string | null, contentId: str
 
 export async function listReported(db: Db, userId: string, cursor: unknown) {
   const { rows } = await db.query(
-    `select ${COMMENT}, content_title as "contentTitle", report_count as "reportCount", reasons
+    `select ${COMMENT}, content_title as "contentTitle", report_count as "reportCount", reasons,
+       (select case when k.kind = 'video' then 'video' else 'article' end from content k where k.id = c.content_id) as "contentType"
      from admin_list_reported($1, $2, $3, ${PAGE_SIZE + 1}) as c order by c.created_at desc, c.id desc`,
     [userId, ...parseCursor(cursor)]);
   return toPage(rows, 'createdAt');
@@ -73,7 +80,7 @@ export function contentRoutes(db: Db, sessions: Sessions, storage: VideoStorage,
   // A private item and one that never existed get the same answer.
   router.get('/content/:id', json(async (req) => {
     if (!isId(req.params.id)) throw gone();
-    const { rows: [row] } = await db.query(`select ${CONTENT} from content where id = $1 and visibility = 'public'`, [req.params.id]);
+    const { rows: [row] } = await db.query(`select ${CONTENT} from content where id = $1 and kind = 'video' and visibility = 'public'`, [req.params.id]);
     if (!row) throw gone();
     return row;
   }));
