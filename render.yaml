@@ -11,7 +11,7 @@ services:
     # Migrations run first and are all-or-nothing; if one fails, the new version does not start.
     # On a paid plan, move them to  preDeployCommand: npm run migrate  (the free plan has no pre-deploy step).
     startCommand: npm run migrate && exec node dist/index.js
-    healthCheckPath: /health
+    healthCheckPath: /live # Not /health, which would keep the Neon database awake.
     envVars:
       - key: DATABASE_URL
         sync: false

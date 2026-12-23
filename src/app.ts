@@ -35,6 +35,12 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   app.set('query parser', 'simple');
   app.use(helmet());
 
+  // Says only that the server runs. Render's checks and any keep-awake service use this one, because /health
+  // queries the database and would never let Neon go to sleep.
+  app.get('/live', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json({ status: 'ok' });
+  });
+
   // Open to everyone, so the answer is shared for a moment instead of querying the database for each request.
   let health: { at: number; ok: Promise<boolean> } | null = null;
   app.get('/health', async (_req, res) => {

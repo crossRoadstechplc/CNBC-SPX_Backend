@@ -103,9 +103,10 @@ Each draft uses about 250 of the 10,000 units that Google gives a project per da
 | `PORT`, `RENDER`, `RENDER_EXTERNAL_URL`, `NODE_ENV` | Set by Render |
 
 **Free plan.** The service sleeps after 15 minutes without visits, and the next request takes about a minute while it wakes.
-Opening `/health` first wakes it. The free plan has no pre-deploy step, so migrations run at start; on a paid plan move them to
-`preDeployCommand` (see `render.yaml`). While the service is awake, health checks also keep the Neon database awake, which uses its
-compute hours.
+Opening `/live` first wakes it. The free plan has no pre-deploy step, so migrations run at start; on a paid plan move them to
+`preDeployCommand` (see `render.yaml`). To keep the service awake, let an
+uptime service open `/live` every 10 minutes. Do not use `/health` for that: it queries the database, so Neon would never
+sleep, and its free compute hours would run out before the end of the month.
 
 **Uploads.** Render's disk is wiped on every deploy, restart and sleep. Until the S3 settings are filled in, the API refuses
 uploads with a clear message. YouTube items always work. The bucket must be private.

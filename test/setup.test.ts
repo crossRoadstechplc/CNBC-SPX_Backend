@@ -1,7 +1,7 @@
 // Settings, migrations, start and stop.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 
 import { loadConfig } from '../src/config.ts';
 import { migrate, pendingMigrations } from '../src/migrations.ts';
@@ -56,6 +56,17 @@ test('health reports the database, and headers are safe', async () => {
   assert.deepEqual([res.status, await res.json()], [200, { status: 'ok' }]);
   assert.equal(res.headers.get('x-powered-by'), null);
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  await server.close();
+});
+
+test('live answers without touching the database, so keep-awake visits let Neon sleep', async () => {
+  const server = await startServer();
+  const query = mock.method(db, 'query');
+  const res = await fetch(`${server.url}/live`);
+  assert.deepEqual([res.status, await res.json(), query.mock.callCount()], [200, { status: 'ok' }, 0]);
+  await fetch(`${server.url}/health`);
+  assert.equal(query.mock.callCount(), 1); // Proves that the count works.
+  query.mock.restore();
   await server.close();
 });
 
