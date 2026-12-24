@@ -216,6 +216,18 @@ videos it has not seen before. It needs no key and no approval by the channel's 
 - When nothing is new, the database is not touched, so Neon can sleep. With several servers, one that did not handle the change of the switch
   may still read the feed until it finds something new, but it adds nothing: the switch is checked again with every video it saves.
 
+## Views
+
+`viewCount` is how often a public video was played on our own site and apps, not on YouTube. The app reports a play to
+`POST /api/content/<id>/views` (`src/views.ts`), which needs no account.
+
+- The same viewer and video count once in 30 minutes. A viewer is the account, or without one the network address together with the browser's
+  description of itself. Many phones share one address on mobile networks, so people with the same phone and browser can count as one:
+  the number is a little too low rather than too high. Plays by admins do not count.
+- Only the total is stored. Repeats are recognised in the server's memory, by a hash with a key that is new at every start, so nobody can
+  see who watched what. After a restart, and between several servers, a repeat can count once more.
+- Somebody who wants to can still push the number up, up to the limit of 120 reports a minute for each address. Use it as an indication.
+
 ## Limits
 
 Each account: 5 comments, 10 shares, 10 reports, 30 blocks and 60 likes a minute (`migrations/002_app.sql`). Each network address has

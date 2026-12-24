@@ -22,7 +22,7 @@ export function requireId(value: unknown): string {
 // CONTENT is for videos only: every query with it must also say kind = 'video'.
 const content = (transcript: string) => `id, topic, is_sample as "isSample", title, caption, synopsis, ${transcript}, source,
   youtube_id as "youtubeId", video_path as "videoPath",
-  visibility, like_count as "likeCount", share_count as "shareCount", comment_count as "commentCount",
+  visibility, like_count as "likeCount", share_count as "shareCount", view_count as "viewCount", comment_count as "commentCount",
   ${isoTime('created_at')} as "createdAt", ${isoTime('published_at')} as "publishedAt"`;
 export const CONTENT = content('transcript');
 /** For pages that show many cards at once: transcripts can be very long, and only the video's own page shows them. */

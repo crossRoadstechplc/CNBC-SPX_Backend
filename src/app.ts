@@ -14,6 +14,7 @@ import { memberRoutes } from './members.ts';
 import { createRates, ratesAdminRoutes, ratesRoutes, type Rates } from './rates.ts';
 import { createSessions } from './session.ts';
 import { createStorage, typeOf } from './storage.ts';
+import { viewRoutes, type ViewOptions } from './views.ts';
 import { createYouTubeFeed, youtubeFeedRoutes, type YouTubeFeed } from './youtube-feed.ts';
 import { createYouTube, type YouTubeOptions } from './youtube.ts';
 
@@ -21,6 +22,7 @@ export interface AppOptions {
   /** For tests. */
   limits?: Partial<Record<LimitName, number>>;
   maxUploadBytes?: number;
+  views?: ViewOptions;
   youtube?: YouTubeOptions;
   /** The ones that src/index.ts starts and stops. Otherwise nothing is fetched until an admin asks. */
   rates?: Rates;
@@ -89,6 +91,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   });
   app.use('/api', sessions.routes(limit));
   app.use('/api', contentRoutes(db, sessions, storage, limit));
+  app.use('/api', viewRoutes(config, db, sessions, limit, options.views));
   app.use('/api', editorialRoutes(db, sessions, limit));
   app.use('/api', ratesRoutes(db));
   app.use('/api/admin/youtube', youtube.adminRoutes(youtubeFeedRoutes(youtubeFeed, limit)));

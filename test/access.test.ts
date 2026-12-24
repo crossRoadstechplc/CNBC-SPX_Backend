@@ -161,7 +161,7 @@ test('nothing lets a signed-in person change their account or reach Better Auth 
 
 test('nobody, not even an admin, can write counters, dates or unknown fields', async () => {
   const before = await stored('content', 'id', publicId);
-  for (const field of ['likeCount', 'like_count', 'shareCount', 'commentCount', 'createdAt', 'publishedAt', 'id', 'title = \'x\', like_count']) {
+  for (const field of ['likeCount', 'viewCount', 'like_count', 'shareCount', 'commentCount', 'createdAt', 'publishedAt', 'id', 'title = \'x\', like_count']) {
     await rejects(admin.update(publicId, { [field]: 99 }), 'invalid');
     await rejects(admin.create(youtubeInput({ [field]: 99 })), 'invalid');
   }

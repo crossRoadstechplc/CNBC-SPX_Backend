@@ -80,6 +80,7 @@ async function fill(db: Db) {
       select 'Invented Person ' || n, 'person' || n || '@preview.test', n % 2 = 0, now() - n * interval '7 hours' from generate_series(1, 70) n returning id, "emailVerified")
     insert into account ("accountId", "providerId", "userId", "updatedAt") select id::text, case when "emailVerified" then 'google' else 'credential' end, id, now() from people`);
   await addSamples(db);
+  await db.query(`update content set view_count = (random() * 3000)::integer where kind = 'video' and visibility = 'public'`);
   // Sample numbers, so that the counters and the comment screens show something.
   await db.query(
     `insert into comments (content_id, author_id, author_name, body)
