@@ -23,6 +23,8 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      - key: YOUTUBE_NEW_VIDEOS # New videos of the channel: private waits for an editor, public shows them at once, off never adds any.
+        value: private
       - key: APP_URL # The website. People come back here after logging in with Google.
         value: https://cnbc-spx.vercel.app
       - key: WEB_ORIGINS # The old address and local testing. Remove localhost at launch.

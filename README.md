@@ -97,7 +97,8 @@ Each draft uses about 250 of the 10,000 units that Google gives a project per da
 | `DATABASE_URL_UNPOOLED` | The same page with pooling switched off; used by migrations |
 | `AUTH_SECRET` | Render generates it. Changing it signs everybody out |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud console, the web client |
-| `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions may be read. Default: CNBC Africa - SPX |
+| `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions are read and whose new videos are added. Default: CNBC Africa - SPX |
+| `YOUTUBE_NEW_VIDEOS` | `private` (default on Render), `public` or `off`; see New videos from YouTube |
 | `RATES_URL` | Optional: another address for exchange rates, or `off` |
 | `APP_URL` | The web app's address. `http://localhost:8081` while testing |
 | `WEB_ORIGINS` | Optional: more web addresses, separated by commas |
@@ -173,6 +174,25 @@ When nothing is new, the database is not touched, so Neon can sleep.
 - A change of more than 20% in the official rate is not published automatically. When it is real, run `npm run accept-rate` on your computer to
   see it and `npm run accept-rate -- --yes` to publish it, then press refresh in the CMS.
 - The first version of `add-samples` had an invented US dollar. The database replaces it with the real one, whenever it was added.
+
+## New videos from YouTube
+
+The server reads the public feed of the channel in `YOUTUBE_CHANNEL_ID` at start and every 30 minutes (`src/youtube-feed.ts`), and adds
+videos it has not seen before. It needs no key and no approval by the channel's owner. The feed holds the newest 15 videos.
+
+- `YOUTUBE_NEW_VIDEOS` decides how they arrive. `private` (default in production): an editor adds the transcript and topic and publishes them.
+  `public`: visitors see them at once, with "Transcript to be added." as transcript, because public videos need one. `off` (default
+  elsewhere): never, whatever the switch says.
+- Admins have a switch in the app. It is kept in the database, starts on, and counts for every server. While it is off nothing is
+  read or added. Turning it on starts a check at once. **Videos published on YouTube while it was off are then added too**, when
+  they are still among the newest 15 and were not in the app before.
+- The synopsis is the description on YouTube. When that is empty, a private video gets none and a public one gets its title.
+- `youtube_seen` remembers every YouTube video that was ever in the app, also those added by hand. So a deleted video does not come back,
+  and none is added twice. To let one come back, delete its row there and restart the server.
+- YouTube answers most requests with an error for no clear reason, so each check tries up to 8 times within 20 seconds, and still fails
+  now and then. After a failed check the next one comes in 5 minutes instead of 30. A failed check only shows in the app; twenty in a row are logged.
+- When nothing is new, the database is not touched, so Neon can sleep. With several servers, one that did not handle the change of the switch
+  may still read the feed until it finds something new, but it adds nothing: the switch is checked again with every video it saves.
 
 ## Limits
 

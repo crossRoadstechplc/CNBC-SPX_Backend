@@ -3,6 +3,7 @@ import { loadConfig, type Config } from './config.ts';
 import { createPool } from './db.ts';
 import { pendingMigrations } from './migrations.ts';
 import { createRates } from './rates.ts';
+import { createYouTubeFeed } from './youtube-feed.ts';
 
 function stop(message: string): never {
   console.error(message);
@@ -21,12 +22,14 @@ const pending = await pendingMigrations(db).catch((error: Error) => stop(`The da
 if (pending.length) stop(`The database is missing ${pending.join(', ')}. Run "npm run migrate" first.`);
 
 const rates = createRates(config, db);
-const app = await createApp(config, db, { rates });
+const youtubeFeed = createYouTubeFeed(config, db);
+const app = await createApp(config, db, { rates, youtubeFeed });
 const server = app.listen(config.port, '0.0.0.0', (error) => {
   if (error) stop(`Could not listen on port ${config.port}: ${error.message}`);
   console.log(`API ready on port ${config.port} (public address ${config.apiUrl}, ${config.sessionTransport} sessions, `
-    + `Google ${config.google ? 'on' : 'off'}, exchange rates ${config.ratesUrl ? 'on' : 'off'}, uploads ${config.s3 ? 'to S3' : config.production ? 'off' : 'to local disk'}).`);
+    + `Google ${config.google ? 'on' : 'off'}, exchange rates ${config.ratesUrl ? 'on' : 'off'}, new YouTube videos ${config.youtubeNewVideos}, uploads ${config.s3 ? 'to S3' : config.production ? 'off' : 'to local disk'}).`);
   rates.start();
+  youtubeFeed.start();
 });
 // Long enough for a 500 MB upload on a slow line. Stalled uploads are cut off much earlier (admin.ts).
 server.requestTimeout = 2 * 60 * 60 * 1000;
@@ -36,6 +39,7 @@ function shutDown(signal: string) {
   if (stopping) return;
   stopping = true;
   rates.stop();
+  youtubeFeed.stop();
   console.log(`${signal}: finishing open requests.`);
   // Hosts usually allow 30 seconds before they end the process by force.
   setTimeout(() => {

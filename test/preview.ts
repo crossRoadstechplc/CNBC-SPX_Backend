@@ -10,13 +10,15 @@ import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createPool, type Db } from '../src/db.ts';
 import { createRates } from '../src/rates.ts';
+import { createYouTubeFeed } from '../src/youtube-feed.ts';
 import { addSamples } from '../src/samples/add.ts';
 import { databaseUrl, PREVIEW, requireLocal, startDatabase, stopDatabase } from './database.ts';
 import { startFakeRates } from './fake-rates.ts';
+import { feedXml, startFakeYouTubeFeed } from './fake-youtube-feed.ts';
 
 const PORT = 4100;
 const URL_ = `http://localhost:${PORT}`;
-const ORIGINS = ['http://localhost:8082', 'http://localhost:8081'];
+const ORIGINS = ['http://localhost:8082', 'http://localhost:8081', 'http://localhost:8096'];
 const NOTES = new URL('./PREVIEW.md', import.meta.url);
 const PID = new URL('../uploads/preview.pid', import.meta.url);
 const ADMIN = { displayName: 'Preview Admin', email: 'admin@preview.test', password: 'preview-admin-only-here' };
@@ -87,7 +89,32 @@ const config = loadConfig({
   APP_URL: ORIGINS[0], WEB_ORIGINS: ORIGINS.slice(1).join(','), SESSION_TRANSPORT: 'bearer', UPLOADS_DIR: 'uploads/preview',
 });
 const rates = createRates(config, db);
-const app = await createApp(config, db, { rates });
+// A stand-in for YouTube. Opening /new, /fail or /work on it changes what the next check finds.
+const FEED_PORT = 4101;
+const fakeFeed = await startFakeYouTubeFeed(FEED_PORT);
+const feedVideos: { id: string; title: string; description: string; published: string }[] = [];
+let feedFails = false;
+function offerVideo() {
+  const n = feedVideos.length + 1;
+  feedVideos.unshift({
+    id: `new-${String(n).padStart(7, '0')}`, title: `New video ${n} from the preview feed`,
+    description: `Not a real video of the channel, so it cannot be played. Number ${n}.`, published: new Date().toISOString() });
+  fakeFeed.xml = feedXml(feedVideos.slice(0, 15));
+  return `The feed now also has "${feedVideos[0]!.title}".`;
+}
+offerVideo();
+fakeFeed.handler = (req, res) => {
+  const say = (text: string) => res.setHeader('Content-Type', 'text/plain').end(`${text}\n`);
+  if (req.url === '/new') return say(offerVideo());
+  if (req.url === '/fail' || req.url === '/work') {
+    feedFails = req.url === '/fail';
+    return say(feedFails ? 'The feed now refuses every request.' : 'The feed works again.');
+  }
+  if (feedFails) return res.writeHead(503).end();
+  res.setHeader('Content-Type', 'text/xml').end(fakeFeed.xml);
+};
+const youtubeFeed = createYouTubeFeed({ ...config, youtubeNewVideos: 'private' }, db, { url: fakeFeed.url });
+const app = await createApp(config, db, { rates, youtubeFeed });
 // Localhost only: the logins are written down in a file.
 const server = createServer(app);
 await new Promise<void>((resolve, reject) => server.once('error', reject).listen(PORT, 'localhost', resolve));
@@ -95,6 +122,7 @@ await fill(db);
 const { problem } = await rates.refresh();
 if (problem) console.log(problem);
 rates.start();
+youtubeFeed.start();
 writeFileSync(PID, String(process.pid));
 writeFileSync(NOTES, `READY
 
@@ -102,7 +130,7 @@ The local preview API answers on ${URL_}. Everything in it is thrown away when i
 
 Start:  node test/preview.ts        (in the server folder; needs Docker)
 Stop:   node test/preview.ts stop
-Web app: start Expo with EXPO_PUBLIC_API_URL=${URL_} on port 8082 or 8081.
+Web app: start Expo with EXPO_PUBLIC_API_URL=${URL_} on port 8082, 8081 or 8096.
 
 These logins exist only in this preview, on this computer:
 
@@ -120,5 +148,7 @@ Good to know:
 - The US dollar and the bank rates ${realRates ? 'come from the real service' : 'are a copy of one real answer from 2026-12-23, and never change here'}.
   The dollar is automatic: name, order, board and visibility can be changed, but not its values, unit, group or source.
 - Google login and YouTube captions are off here.
+- New YouTube videos come from a stand-in, checked as on the real server: at start, every 30 minutes, and 5 minutes after a failure.
+  http://localhost:${FEED_PORT}/new offers one more video, /fail makes every request fail, /work ends that. Then press "check now".
 `);
 console.log(`READY: ${URL_}, logins in test/PREVIEW.md`);

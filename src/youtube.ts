@@ -226,12 +226,13 @@ export function createYouTube(config: Config, db: Db, sessions: Sessions, limit:
 
   // ---- For admins
 
-  function adminRoutes(): Router {
+  function adminRoutes(feed: Router): Router {
     const router = express.Router();
     router.use(async (req, res, next) => {
       await sessions.requireAdmin(req, res);
       next();
     }, limit('youtubeAdmin'));
+    router.use('/feed', feed);
 
     router.get('/connection', json(async () => {
       if (!config.google) return { status: 'off', channelTitle: null, connectedAt: null };

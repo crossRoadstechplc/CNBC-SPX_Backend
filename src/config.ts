@@ -19,8 +19,10 @@ export interface Config {
   /** Where the client's address comes from: the socket, Cloudflare's header, or a number of trusted proxies. */
   trustProxy: 'none' | 'cloudflare' | number;
   google: { clientId: string; clientSecret: string } | null;
-  /** The only YouTube channel whose captions may be read. */
+  /** The only YouTube channel whose captions may be read and whose new videos are added. */
   youtubeChannelId: string;
+  /** How new videos of that channel are added. off: never, whatever the admins' switch says. */
+  youtubeNewVideos: 'private' | 'public' | 'off';
   /** Where exchange rates come from. Null: switched off. */
   ratesUrl: string | null;
   s3: { bucket: string; endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
@@ -90,6 +92,10 @@ export function loadConfig(env: Env = process.env): Config {
   const youtubeChannelId = get('YOUTUBE_CHANNEL_ID') ?? 'UCU0w9kN8GhATQQnSrPC46SA'; // CNBC Africa - SPX
   if (!/^UC[A-Za-z0-9_-]{22}$/.test(youtubeChannelId)) problems.push('YOUTUBE_CHANNEL_ID must be a channel ID: UC and 22 more characters.');
 
+  // Off unless asked for on a developer's computer and in the tests, so that those never call YouTube.
+  const youtubeNewVideos = get('YOUTUBE_NEW_VIDEOS') ?? (production ? 'private' : 'off');
+  if (!['private', 'public', 'off'].includes(youtubeNewVideos)) problems.push('YOUTUBE_NEW_VIDEOS must be private, public or off.');
+
   let ratesUrl: string | null = null;
   try {
     ratesUrl = loadRatesUrl(get('RATES_URL'));
@@ -113,6 +119,7 @@ export function loadConfig(env: Env = process.env): Config {
     trustProxy,
     google: clientId && clientSecret ? { clientId, clientSecret } : null,
     youtubeChannelId,
+    youtubeNewVideos: youtubeNewVideos as Config['youtubeNewVideos'],
     ratesUrl,
     s3: hasS3 ? { bucket: bucket!, endpoint: endpoint!, region: region!, accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! } : null,
     uploadsDir: get('UPLOADS_DIR') ?? 'uploads',
