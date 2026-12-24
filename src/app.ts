@@ -10,6 +10,7 @@ import { editorialRoutes } from './editorial.ts';
 import { ApiError, toApiError } from './errors.ts';
 import { originGuard } from './http.ts';
 import { createLimits, type LimitName } from './limits.ts';
+import { memberRoutes } from './members.ts';
 import { createRates, ratesAdminRoutes, ratesRoutes, type Rates } from './rates.ts';
 import { createSessions } from './session.ts';
 import { createStorage, typeOf } from './storage.ts';
@@ -91,6 +92,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   app.use('/api', editorialRoutes(db, sessions, limit));
   app.use('/api', ratesRoutes(db));
   app.use('/api/admin/youtube', youtube.adminRoutes(youtubeFeedRoutes(youtubeFeed, limit)));
+  app.use('/api/admin/members', memberRoutes(db, sessions, limit));
   app.use('/api/admin', adminRoutes(db, sessions, storage, ratesAdminRoutes(rates, limit), options.maxUploadBytes));
 
   app.use(() => {

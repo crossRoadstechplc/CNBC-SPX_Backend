@@ -23,6 +23,8 @@ export interface Config {
   youtubeChannelId: string;
   /** How new videos of that channel are added. off: never, whatever the admins' switch says. */
   youtubeNewVideos: 'private' | 'public' | 'off';
+  /** Lower case. Null: leave the superadmins in the database as they are. */
+  superAdminEmails: string[] | null;
   /** Where exchange rates come from. Null: switched off. */
   ratesUrl: string | null;
   s3: { bucket: string; endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
@@ -96,6 +98,11 @@ export function loadConfig(env: Env = process.env): Config {
   const youtubeNewVideos = get('YOUTUBE_NEW_VIDEOS') ?? (production ? 'private' : 'off');
   if (!['private', 'public', 'off'].includes(youtubeNewVideos)) problems.push('YOUTUBE_NEW_VIDEOS must be private, public or off.');
 
+  // A developer's server may use the live database without knowing this list, so without the setting it changes nothing.
+  const superAdmins = get('SUPERADMIN_EMAILS');
+  const superAdminEmails = superAdmins === undefined && !production
+    ? null : [...new Set((superAdmins ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean))];
+
   let ratesUrl: string | null = null;
   try {
     ratesUrl = loadRatesUrl(get('RATES_URL'));
@@ -120,6 +127,7 @@ export function loadConfig(env: Env = process.env): Config {
     google: clientId && clientSecret ? { clientId, clientSecret } : null,
     youtubeChannelId,
     youtubeNewVideos: youtubeNewVideos as Config['youtubeNewVideos'],
+    superAdminEmails,
     ratesUrl,
     s3: hasS3 ? { bucket: bucket!, endpoint: endpoint!, region: region!, accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! } : null,
     uploadsDir: get('UPLOADS_DIR') ?? 'uploads',

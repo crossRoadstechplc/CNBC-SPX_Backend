@@ -34,6 +34,27 @@ Needs Node 24. Docker is needed only for the tests.
 The command refuses password accounts unless you add `--unverified`: anyone can register any address with a password,
 so check that the account it shows (name and creation time) is really yours.
 
+## Superadmins and members
+
+Superadmins are admins who also manage people on the app's Members page: make somebody an admin or take that away, ban from commenting or
+lift a ban, and delete accounts. Only the setting `SUPERADMIN_EMAILS` decides who they are; nothing in the app or the API can.
+
+1. Log in to the app once with the account, preferably with **Continue with Google**.
+2. In Render: **cnbc-spx-api > Environment**, set `SUPERADMIN_EMAILS` to its address (more of them separated by commas), and save. Render restarts the
+   service, which applies the list.
+3. Reload the app.
+
+- At each start the superadmins become exactly those on the list. Somebody who is taken off stays an ordinary admin, and a superadmin can then change that.
+- Anybody can register any address with a password, so an address counts only when the account uses Google, or is an admin already
+  (`npm run make-admin`). Otherwise the log says how many addresses were not used, without naming them.
+- An account made after the start gets the role when it logs in with Google.
+- A server on your computer without the setting changes nothing. **With** the setting it applies its own list to the database it uses, so keep
+  it equal to Render's, or leave it out.
+- Superadmins cannot change themselves or each other. An admin has to lose that role before being banned or deleted, and a banned person has to
+  be freed before becoming an admin. Changes count from the person's next request.
+- The table `member_changes` keeps who did what to whom and when, with account ids only. It also holds bans from the comments page, `make-admin`
+  and changes through the setting (both without an `actor_id`). The app does not show it yet. Lines about deleted accounts stay.
+
 ## Google sign-in
 
 In the Google Cloud console, under Google Auth Platform > Clients, open the web client and add:
@@ -99,6 +120,7 @@ Each draft uses about 250 of the 10,000 units that Google gives a project per da
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud console, the web client |
 | `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions are read and whose new videos are added. Default: CNBC Africa - SPX |
 | `YOUTUBE_NEW_VIDEOS` | `private` (default on Render), `public` or `off`; see New videos from YouTube |
+| `SUPERADMIN_EMAILS` | Optional: who manages people and admins; see Superadmins and members |
 | `RATES_URL` | Optional: another address for exchange rates, or `off` |
 | `APP_URL` | The web app's address. `http://localhost:8081` while testing |
 | `WEB_ORIGINS` | Optional: more web addresses, separated by commas |
@@ -141,7 +163,7 @@ app and the API then share a domain (`example.com` and `api.example.com`), set `
 `GET /api/session/account` answers `{ hasPassword, recentLogin }`, and `POST /api/session/delete-account` with `{ password }` or `{}`
 deletes the caller's own account. It needs the password, or a login of less than 10 minutes ago. The profile, sessions, likes,
 comments, reports and blocks go at once and for good, and the counters follow. Share counts stay, since they name nobody. The last
-admin is refused. Nothing remembers a deleted account, so a banned person can register again.
+admin is refused. Nothing recognises a person who had an account, so a banned person can register again.
 
 ## Topics, articles and the homepage
 

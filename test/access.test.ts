@@ -71,6 +71,8 @@ describe('non-admins', () => {
       ['GET', '/api/admin/youtube/connection'], ['DELETE', '/api/admin/youtube/connection'],
       ['POST', '/api/admin/youtube/invites'], ['POST', '/api/admin/youtube/transcript', { youtubeId: 'aqz-KE-bpKQ' }],
       ['GET', '/api/admin/youtube/feed'], ['PUT', '/api/admin/youtube/feed', { enabled: false }], ['POST', '/api/admin/youtube/feed/check'],
+      ['GET', '/api/admin/members'], ['PUT', `/api/admin/members/${author.id}/admin`, { isAdmin: true }],
+      ['PUT', `/api/admin/members/${author.id}/banned`, { isBanned: true }], ['DELETE', `/api/admin/members/${author.id}`],
       ['GET', '/api/admin/nothing-here'],
       ['GET', '/api/admin/rates-feed'], ['POST', '/api/admin/rates-feed/refresh'],
       ...EDITORIAL_ADMIN_ROUTES,

@@ -3,6 +3,7 @@ import { bearer } from 'better-auth/plugins';
 
 import type { Config } from './config.ts';
 import type { Db } from './db.ts';
+import { applySuperAdmins } from './members.ts';
 
 export type Auth = ReturnType<typeof createAuth>;
 
@@ -22,6 +23,13 @@ const withoutTokens = async <T extends object>(account: T) => ({
  * decides what each request may set. In particular nothing outside can write a name, email or flag later on.
  */
 export function createAuth(config: Config, db: Db) {
+  const superAdmins = config.superAdminEmails ?? [];
+  /** Somebody on the list whose account is newer than the start of the server gets the role with this login. */
+  const onLogin = async (session: { userId: string }) => {
+    if (!superAdmins.length) return;
+    await applySuperAdmins(db, superAdmins, session.userId)
+      .catch((error: Error) => console.error('A login could not be compared with the superadmins:', error.message));
+  };
   return betterAuth({
     appName: 'CNBC-SPX',
     baseURL: config.apiUrl,
@@ -49,7 +57,10 @@ export function createAuth(config: Config, db: Db) {
       accountLinking: { enabled: true, trustedProviders: [], requireLocalEmailVerified: true },
       updateAccountOnSignIn: false,
     },
-    databaseHooks: { account: { create: { before: withoutTokens }, update: { before: withoutTokens } } },
+    databaseHooks: {
+      account: { create: { before: withoutTokens }, update: { before: withoutTokens } },
+      session: { create: { after: onLogin } },
+    },
     session: { expiresIn: 30 * DAY, updateAge: DAY, cookieCache: { enabled: false } },
     // Our own limits (limits.ts) know the real client address and cover every route.
     rateLimit: { enabled: false },

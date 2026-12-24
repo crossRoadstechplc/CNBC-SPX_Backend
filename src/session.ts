@@ -1,6 +1,7 @@
 import { fromNodeHeaders } from 'better-auth/node';
 import express, { type Request, type Response, type Router } from 'express';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 
 import type { Auth } from './auth.ts';
@@ -9,12 +10,15 @@ import { transaction, type Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import { json, parse } from './http.ts';
 import type { createLimits } from './limits.ts';
+import { lockMembers } from './members.ts';
 
 export interface CurrentUser {
   id: string;
   /** Always false: there are no guest accounts. Kept until the app's types drop it. */
   isGuest: false;
   isAdmin: boolean;
+  /** May also manage people. Always an admin too. */
+  isSuperAdmin: boolean;
   displayName: string;
   email: string;
 }
@@ -67,10 +71,10 @@ export function createSessions(config: Config, db: Db, auth: Auth) {
     if (headers.has('cookie')) for (const cookie of out.getSetCookie()) res.append('Set-Cookie', cookie);
     if (!response) return (res.locals.user = null);
     const { rows: [row] } = await db.query(
-      `select u.id, u.email, p.display_name, p.is_admin
+      `select u.id, u.email, p.display_name, p.is_admin, p.is_superadmin
        from "user" u join profiles p on p.id = u.id where u.id = $1`, [response.user.id]);
     const user: CurrentUser | null = row
-      ? { id: row.id, isGuest: false, isAdmin: row.is_admin, displayName: row.display_name, email: row.email }
+      ? { id: row.id, isGuest: false, isAdmin: row.is_admin, isSuperAdmin: row.is_superadmin, displayName: row.display_name, email: row.email }
       : null;
     return (res.locals.user = user);
   }
@@ -85,6 +89,12 @@ export function createSessions(config: Config, db: Db, auth: Auth) {
     const user = await currentUser(req, res);
     if (!user) throw new ApiError('unauthorized', 'Please sign in first.');
     if (!user.isAdmin) throw new ApiError('forbidden', 'Only admins can do this.');
+    return user;
+  }
+
+  async function requireSuperAdmin(req: Request, res: Response): Promise<CurrentUser> {
+    const user = await requireAdmin(req, res);
+    if (!user.isSuperAdmin) throw new ApiError('forbidden', 'Only superadmins can do this.');
     return user;
   }
 
@@ -150,13 +160,17 @@ export function createSessions(config: Config, db: Db, auth: Auth) {
     return { user, password: row?.password ?? null, recentLogin: age < RECENT_LOGIN_MINUTES * 60_000 };
   }
 
-  /** Everything that belongs to the account goes with it: the tables cascade, and triggers keep the counters right. */
-  async function deleteAccount(id: string) {
+  /**
+   * Everything that belongs to the account goes with it: the tables cascade, and triggers keep the counters right.
+   * `check` can refuse inside the transaction. It may run more than once.
+   */
+  async function deleteAccount(id: string, check?: (client: PoolClient) => Promise<void>) {
     for (let attempt = 1; ; attempt++) {
       try {
         return await transaction(db, async (client) => {
           // One at a time, so that two last admins cannot leave together.
-          await client.query("select pg_advisory_xact_lock(hashtext('cnbc-spx-delete-account'))");
+          await lockMembers(client);
+          await check?.(client);
           const { rows: [row] } = await client.query(
             `select is_admin and not exists (select 1 from profiles where is_admin and id <> $1) as last_admin
              from profiles where id = $1`, [id]);
@@ -306,7 +320,7 @@ export function createSessions(config: Config, db: Db, auth: Auth) {
     return router;
   }
 
-  return { currentUser, requireUser, requireAdmin, routes };
+  return { currentUser, requireUser, requireAdmin, requireSuperAdmin, deleteAccount, routes };
 }
 
 export function readCookie(header: string | undefined, name: string): string | null {

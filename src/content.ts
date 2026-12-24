@@ -39,10 +39,10 @@ export function parseCursor(cursor: unknown): [string | null, string | null] {
 
 export const PAGE_LIMIT = PAGE_SIZE + 1;
 /** Rows were fetched with one extra, which only tells whether there is a next page. */
-export function toPage<R extends { id: string }>(rows: R[], time: keyof R) {
-  const items = rows.slice(0, PAGE_SIZE);
+export function toPage<R extends { id: string }>(rows: R[], time: keyof R, size = PAGE_SIZE) {
+  const items = rows.slice(0, size);
   const last = items.at(-1);
-  return { items, nextCursor: last && rows.length > PAGE_SIZE ? `${String(last[time])}|${last.id}` : null };
+  return { items, nextCursor: last && rows.length > size ? `${String(last[time])}|${last.id}` : null };
 }
 
 export async function listContent(db: Db, order: 'published_at' | 'created_at', cursor: unknown) {

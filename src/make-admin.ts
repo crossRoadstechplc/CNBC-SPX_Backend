@@ -30,7 +30,9 @@ try {
         + 'run the command again with --unverified at the end. Accounts made with Google do not need this.');
       process.exitCode = 1;
     } else {
-      await client.query('update profiles set is_admin = true where id = $1', [user.id]);
+      await client.query(
+        `with made as (update profiles set is_admin = true where id = $1 returning id)
+         insert into member_changes (member_id, action) select id, 'make_admin' from made`, [user.id]);
       console.log('It is now an admin.');
     }
   }

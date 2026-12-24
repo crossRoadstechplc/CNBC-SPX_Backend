@@ -23,6 +23,8 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      - key: SUPERADMIN_EMAILS # Who manages people and admins: email addresses, separated by commas. Fill in the dashboard, never here.
+        sync: false
       - key: YOUTUBE_NEW_VIDEOS # New videos of the channel: private waits for an editor, public shows them at once, off never adds any.
         value: private
       - key: APP_URL # The website. People come back here after logging in with Google.

@@ -10,6 +10,7 @@ import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createPool, type Db } from '../src/db.ts';
 import { createRates } from '../src/rates.ts';
+import { applySuperAdmins } from '../src/members.ts';
 import { createYouTubeFeed } from '../src/youtube-feed.ts';
 import { addSamples } from '../src/samples/add.ts';
 import { databaseUrl, PREVIEW, requireLocal, startDatabase, stopDatabase } from './database.ts';
@@ -22,6 +23,8 @@ const ORIGINS = ['http://localhost:8082', 'http://localhost:8081', 'http://local
 const NOTES = new URL('./PREVIEW.md', import.meta.url);
 const PID = new URL('../uploads/preview.pid', import.meta.url);
 const ADMIN = { displayName: 'Preview Admin', email: 'admin@preview.test', password: 'preview-admin-only-here' };
+const SUPER = { displayName: 'Preview Superadmin', email: 'super@preview.test', password: 'preview-super-only-here' };
+const BANNED = { displayName: 'Preview Banned', email: 'banned@preview.test', password: 'preview-banned-only-here' };
 const MEMBER = { displayName: 'Preview Member', email: 'member@preview.test', password: 'preview-member-only-here' };
 
 /** Public videos of the channel, as the live API lists them. */
@@ -63,12 +66,19 @@ async function fill(db: Db) {
   }
   await db.query(
     `insert into content (title, synopsis, source, youtube_id) values ('Private video, only for admins', 'Not public yet.', 'youtube', '_HumeUBj2Ls')`);
-  for (const person of [ADMIN, MEMBER]) {
+  for (const person of [ADMIN, MEMBER, SUPER, BANNED]) {
     const answer = await fetch(`${URL_}/api/session/sign-up`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGINS[0]! }, body: JSON.stringify(person) });
     if (!answer.ok) throw new Error(`Could not make ${person.email}: ${await answer.text()}`);
   }
-  await db.query('update profiles set is_admin = true where id = (select id from "user" where email = $1)', [ADMIN.email]);
+  await db.query('update profiles set is_admin = true where id in (select id from "user" where email = any($1))', [[ADMIN.email, SUPER.email]]);
+  await applySuperAdmins(db, [SUPER.email]);
+  await db.query('update profiles set is_banned = true where id = (select id from "user" where email = $1)', [BANNED.email]);
+  // Invented people, enough for two pages of members.
+  await db.query(`with people as (
+      insert into "user" (name, email, "emailVerified", "createdAt")
+      select 'Invented Person ' || n, 'person' || n || '@preview.test', n % 2 = 0, now() - n * interval '7 hours' from generate_series(1, 70) n returning id, "emailVerified")
+    insert into account ("accountId", "providerId", "userId", "updatedAt") select id::text, case when "emailVerified" then 'google' else 'credential' end, id, now() from people`);
   await addSamples(db);
   // Sample numbers, so that the counters and the comment screens show something.
   await db.query(
@@ -136,10 +146,13 @@ These logins exist only in this preview, on this computer:
 
 | Who | Email | Password |
 | --- | --- | --- |
+| Superadmin | ${SUPER.email} | ${SUPER.password} |
 | Admin | ${ADMIN.email} | ${ADMIN.password} |
 | Member | ${MEMBER.email} | ${MEMBER.password} |
+| Banned member | ${BANNED.email} | ${BANNED.password} |
 
 Good to know:
+- 70 invented people without a login fill the list of members. Only the superadmin can open it.
 - Lists of videos on the homepage, topic pages and in search have an empty \`transcript\`. getPublicContent and getArticle have it.
 - TopicPage.articles holds news only. Load more with listArticles({ kind: 'news', topic }, cursor).
 - getLearnPath always has all three levels. Homepage.start leaves out levels without explainers.

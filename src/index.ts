@@ -1,6 +1,7 @@
 import { createApp } from './app.ts';
 import { loadConfig, type Config } from './config.ts';
 import { createPool } from './db.ts';
+import { startSuperAdmins } from './members.ts';
 import { pendingMigrations } from './migrations.ts';
 import { createRates } from './rates.ts';
 import { createYouTubeFeed } from './youtube-feed.ts';
@@ -21,6 +22,8 @@ const db = createPool(config.databaseUrl);
 const pending = await pendingMigrations(db).catch((error: Error) => stop(`The database cannot be reached: ${error.message}`));
 if (pending.length) stop(`The database is missing ${pending.join(', ')}. Run "npm run migrate" first.`);
 
+// Before the first request, so that nobody keeps a role that was taken off the list.
+await startSuperAdmins(config, db);
 const rates = createRates(config, db);
 const youtubeFeed = createYouTubeFeed(config, db);
 const app = await createApp(config, db, { rates, youtubeFeed });

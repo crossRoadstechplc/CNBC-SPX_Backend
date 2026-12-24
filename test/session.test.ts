@@ -25,7 +25,7 @@ test('sign up, sign in and sign out with a cookie that scripts cannot read', asy
   assert.doesNotMatch(cookie, /Domain=/i);
   const { user } = await caller.call('GET', '/api/session');
   track.user(user.id);
-  assert.deepEqual(user, { id: user.id, isGuest: false, isAdmin: false, displayName: 'Grace', email: input.email.toLowerCase() });
+  assert.deepEqual(user, { id: user.id, isGuest: false, isAdmin: false, isSuperAdmin: false, displayName: 'Grace', email: input.email.toLowerCase() });
 
   const old = new Map(caller.cookies);
   await caller.call('POST', '/api/session/sign-out');
@@ -192,7 +192,7 @@ test('Google sign-in with cookies: address, new account, and signing in again', 
   page.cookies = browser.cookies;
   const { user } = await page.call('GET', '/api/session');
   track.user(user.id);
-  assert.deepEqual(user, { id: user.id, isGuest: false, isAdmin: false, displayName: 'Ada Lovelace', email: profile.email });
+  assert.deepEqual(user, { id: user.id, isGuest: false, isAdmin: false, isSuperAdmin: false, displayName: 'Ada Lovelace', email: profile.email });
   const [account] = await stored('account', '"userId"', user.id);
   assert.deepEqual([account.accessToken, account.refreshToken, account.idToken], [null, null, null], 'no Google keys are kept');
   assert.equal((await stored('"user"', 'id', user.id))[0].image, null);
@@ -400,6 +400,21 @@ test('names from Google are used safely, and its data grants nothing', async () 
     track.user(user.id);
     const [row] = await stored('profiles', 'id', user.id);
     assert.deepEqual([row.display_name, row.is_admin, row.is_banned], [expected, false, false]);
+  }
+});
+
+test('a listed superadmin gets the role with the first Google login, only when Google proved the address', async () => {
+  for (const proved of [true, false]) {
+    const profile = googleProfile({ email_verified: proved });
+    googleAnswers(profile);
+    const listed = await startServer({ SUPERADMIN_EMAILS: profile.email });
+    const { browser, google } = await visitGoogle(listed, '/');
+    await returnFromGoogle(browser, google!);
+    const [user] = await stored('"user"', 'email', profile.email);
+    track.user(user.id);
+    const [row] = await stored('profiles', 'id', user.id);
+    assert.deepEqual([row.is_admin, row.is_superadmin], [proved, proved]);
+    await listed.close();
   }
 });
 
