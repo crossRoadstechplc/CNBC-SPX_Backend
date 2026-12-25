@@ -136,7 +136,8 @@ export function plainNumber(text: string): number | null {
 
 export interface Unit { money: string | null; per: string | null }
 const MONEY: [string, RegExp][] = [
-  ['cent', /\bUSc\b|¢|\bcents?\b|\bUSX\b/i], ['birr', /\bETB\b|\bbirr\b|\bbr\b|ብር/i], ['usd', /\bUSD\b|(?<![A-RT-Z])\$|\bdollars?\b/i],
+  // "USd" with a small d is the cent, a hundredth of "USD".
+  ['cent', /\bUSd\b/], ['cent', /\bUSc\b|¢|\bcents?\b|\bUSX\b/i], ['birr', /\bETB\b|\bbirr\b|\bbr\b|ብር/i], ['usd', /\bUSD\b|(?<![A-RT-Z])\$|\bdollars?\b/i],
   ['eur', /€|\bEUR\b|\beuros?\b/i], ['gbp', /£|\bGBP\b/i], ['kes', /\bKES\b|\bKSh\b/i], ['cny', /\bCNY\b|\bRMB\b|\byuan\b/i], ['inr', /₹|\bINR\b/i]];
 const PER: [string, RegExp][] = [
   ['kilogram', /\b(kgs?|kilos?|kilograms?)\b/i], ['pound', /\b(lbs?|pounds?)\b/i], ['ounce', /\b(oz|ozt|ounces?)\b/i], ['barrel', /\b(bbls?|barrels?)\b/i],

@@ -104,6 +104,7 @@ test('shares and commodities: the price, not the change, the day before, or the 
   const list = goods(NOW, [['Gold', '2,650.40', 'USD/oz'], ['Coffee, Arabica', '342.10', 'USc/lb'], ['Wheat', '212', 'EUR/t'], ['Sesame', '1,490', 'USD per kg']]);
   assert.deepEqual(find(list, good('GOLD', 'Gold', 'USD per ounce')), price(2650.4));
   wrong(find(list, good('ARABICA', 'Coffee Arabica', 'USD per pound')), /cent per pound and not in USD per pound/);
+  wrong(find(goods(NOW, [['Coffee', '293.41', 'USd/Lbs']]), good('', 'Coffee', 'USD per pound')), /cent per pound and not in USD per pound/);
   wrong(find(list, good('WHEAT', 'Wheat', 'USD per tonne')), /eur per tonne/);
   wrong(find(list, good('SESAME', 'Sesame', 'USD per tonne')), /per kilogram/);
 });
