@@ -249,6 +249,27 @@ public item that still waits.
 - **Sources.** News that is not a sample needs at least one source before it can be public. News that was public before this rule can still be edited without one.
 - `GET /api/sitemap` lists every public article and video except samples, for the website's sitemap. It may be cached for 5 minutes.
 
+## Prices: currencies, commodities and shares
+
+Once a day the server reads the pages of price outlets, such as the exchange rates of banks (`src/prices/`): currencies and commodities after 9:00 in
+Addis Ababa, shares after 17:00. When no outlet could be read, it tries again after an hour. An admin can also start a round at any time, and
+manages outlets and items in `/admin/prices`.
+
+- **Nothing is guessed.** Only a table row with the item's code or name counts, with the numbers below its headers. A currency needs buying and selling prices that
+  fit together. Cash prices come before transaction prices, and an average or yesterday's price never counts. A price in another unit, on a page that is
+  more than 10 days old, or with a date that can be read in two ways is left out, and the item says why. A page without any date counts as today's.
+- **The AI only helps out.** It is asked for items that the page names outside a readable table, at most once for each outlet and round. Its number counts only
+  when it stands in the page's text right behind the item's name. It uses the newsroom's key, pause and daily limit, and is not asked before the
+  time that Google gave after a refusal. Without a key, tables are read all the same.
+- **What waits for a person.** The first price of an item from an outlet (again after the page, the code or the unit was changed), and a change of more than 10% (currencies) or
+  15% (commodities, shares). Everything else goes live by itself. A rejected number is not offered again until the outlet gives another one.
+- **What is shown.** The first enabled outlet in the order with a price of the last 3 days, or else the newest price there is. A typed price wins until an outlet has
+  a newer day. Deleting an outlet also deletes what it said; switching it off keeps that.
+- **Outlets** follow the same rules as those of the newsroom: https only, `robots.txt`, no private addresses. "Ethiopian Stock Market" starts switched off: its terms ask
+  for permission first. Commodities have no outlet yet.
+- **One round at a time**, also with several servers, through a row with an end time in `prices`. Switching automatic reading off ends an automatic round at once.
+- The board of figures and the Ankuaru dollar feed (Exchange rates, above) work as before.
+
 ## Views
 
 `viewCount` is how often a public video was played on our own site and apps, not on YouTube. The app reports a play to

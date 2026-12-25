@@ -46,7 +46,7 @@ test('an empty site has a homepage', async () => {
   assert.ok(publishedAt);
   const page = await home();
   assert.deepEqual({ ...page, topics: page.topics.length },
-    { blocks: NAMES, stage: null, nextVideos: [], board: [], five: [], topStory: null, topics: 6, start: [], voices: [], videos: [] });
+    { blocks: NAMES, stage: null, nextVideos: [], board: [], markets: [], five: [], topStory: null, topics: 6, start: [], voices: [], videos: [] });
   assert.deepEqual([page.topics[0].video, page.topics[0].article, page.topics[0].explainer], [null, null, null]);
 });
 
@@ -146,7 +146,7 @@ test('homepage settings are checked', async () => {
 test('one visit costs few queries', async () => {
   const query = mock.method(server.db, 'query');
   await home();
-  assert.ok(query.mock.callCount() <= 6, String(query.mock.callCount()));
+  assert.ok(query.mock.callCount() <= 7, String(query.mock.callCount()));
   query.mock.restore();
 });
 

@@ -10,12 +10,14 @@ import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createPool, type Db } from '../src/db.ts';
 import { createNewsroom } from '../src/newsroom/newsroom.ts';
+import { createPrices } from '../src/prices/prices.ts';
 import { createRates } from '../src/rates.ts';
 import { applySuperAdmins } from '../src/members.ts';
 import { createYouTubeFeed } from '../src/youtube-feed.ts';
 import { addSamples } from '../src/samples/add.ts';
 import { databaseUrl, PREVIEW, requireLocal, startDatabase, stopDatabase } from './database.ts';
 import { addWaiting, startFakeNewsroom } from './fake-newsroom.ts';
+import { addPrices, startFakePrices } from './fake-price-outlets.ts';
 import { startFakeRates } from './fake-rates.ts';
 import { feedXml, startFakeYouTubeFeed } from './fake-youtube-feed.ts';
 
@@ -83,6 +85,7 @@ async function fill(db: Db) {
     insert into account ("accountId", "providerId", "userId", "updatedAt") select id::text, case when "emailVerified" then 'google' else 'credential' end, id, now() from people`);
   await addSamples(db);
   await addWaiting(db);
+  await addPrices(db);
   await db.query(`update content set view_count = (random() * 3000)::integer where kind = 'video' and visibility = 'public'`);
   // Sample numbers, so that the counters and the comment screens show something.
   await db.query(
@@ -125,8 +128,12 @@ fakeFeed.handler = (req, res) => {
     return say(feedFails ? 'The feed now refuses every request.' : 'The feed works again.');
   }
   if (req.url === '/ai-fail' || req.url === '/ai-work') {
-    stand.fails = req.url === '/ai-fail';
+    priceStand.aiFails = stand.fails = req.url === '/ai-fail';
     return say(stand.fails ? 'The AI now allows no requests.' : 'The AI works again.');
+  }
+  if (req.url === '/prices-jump' || req.url === '/prices-normal') {
+    priceStand.jumps = req.url === '/prices-jump';
+    return say(priceStand.jumps ? 'Every price now jumps by a fifth, so the next round holds them all.' : 'The prices move normally again.');
   }
   if (feedFails) return res.writeHead(503).end();
   res.setHeader('Content-Type', 'text/xml').end(fakeFeed.xml);
@@ -135,7 +142,9 @@ const youtubeFeed = createYouTubeFeed({ ...config, youtubeNewVideos: 'private' }
 // Stand-ins for the news outlets and the AI: no request leaves this computer.
 const stand = startFakeNewsroom();
 const newsroom = createNewsroom(config, db, stand.options);
-const app = await createApp(config, db, { rates, youtubeFeed, newsroom });
+const priceStand = startFakePrices();
+const prices = createPrices(config, db, priceStand.ai, priceStand.options);
+const app = await createApp(config, db, { rates, youtubeFeed, newsroom, prices });
 // Localhost only: the logins are written down in a file.
 const server = createServer(app);
 await new Promise<void>((resolve, reject) => server.once('error', reject).listen(PORT, 'localhost', resolve));
@@ -145,6 +154,7 @@ if (problem) console.log(problem);
 rates.start();
 youtubeFeed.start();
 newsroom.start();
+prices.start();
 writeFileSync(PID, String(process.pid));
 writeFileSync(NOTES, `READY
 
@@ -188,5 +198,16 @@ Newsroom (outlets and the AI are stand-ins, all texts are invented, and no reque
   Every other address is not found. http:// and private addresses are refused.
 - http://localhost:${FEED_PORT}/ai-fail makes the AI refuse every request and say that it works again in two and a half hours.
   Press "Fetch now" to see it. /ai-work ends that, and the next round that asks the AI clears the time.
+
+Prices (outlets and the AI are stand-ins, all numbers are invented):
+- Currencies, commodities and shares have live prices of the last days. "Practice Bank One" is shown, "Practice Bank Two" is there to compare.
+- Two prices wait: a jump of the euro at Bank One, and the first price of the Swiss franc there. "Practice Bank Closed" cannot be read.
+- The Kenyan shilling is in no outlet, so it says so. Gold is typed by an admin. Sidama Bank has no price yet.
+- "Read now" takes a few seconds. The prices move a little with every round. Wheat is not in a table: the stand-in for the AI finds it.
+- The automatic round is not due before tomorrow, so nothing changes unless you start a round.
+- http://localhost:${FEED_PORT}/prices-jump makes every price jump, so that the next round holds them all. /prices-normal ends that.
+  /ai-fail and /ai-work also count here.
+- Addresses to add: https://bank-three.example/rates (currencies), https://market-two.example/list (shares), https://goods-two.example/list
+  (commodities) work. Every other address is not found.
 `);
 console.log(`READY: ${URL_}, logins in test/PREVIEW.md`);

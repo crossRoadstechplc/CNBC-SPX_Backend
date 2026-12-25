@@ -1,0 +1,171 @@
+// Reading prices from pages, without a database. Wrong numbers are the danger here, so most tests are about what must not be read.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { pageText, verify } from '../src/prices/ask.ts';
+import { findInTables, names, type Wanted } from '../src/prices/find.ts';
+import { datesIn, dayAt, numberIn, plainNumber, readPage } from '../src/prices/page.ts';
+import { goods, oneTable, row, shares, table, threeTables } from './fake-price-pages.ts';
+
+const NOW = '2026-12-25';
+const money = (code: string, name = `The ${code}`): Wanted => ({ id: code, kind: 'currency', name, code, unit: 'birr' });
+const share = (code: string, name: string): Wanted => ({ id: code, kind: 'share', name, code, unit: 'birr' });
+const good = (code: string, name: string, unit: string): Wanted => ({ id: code, kind: 'commodity', name, code, unit });
+const find = (html: string, item: Wanted) => findInTables(readPage(html), item, NOW);
+const price = (value: number, selling: number | null = null, day = NOW) => ({ price: { value, selling, day } });
+const wrong = (result: ReturnType<typeof find>, words: RegExp) => assert.match(result && 'wrong' in result ? result.wrong : JSON.stringify(result), words);
+const unclear = { unclear: true };
+
+test('one table: cash prices first, and the transaction price only for what has no cash price', () => {
+  const html = oneTable(NOW, [['USD', '162.1000', '165.3000'], ['EUR', '188.30', '192.07']], [['USD', '161.9000', '165.1000'], ['KES', '1.2464', '1.2713']]);
+  assert.deepEqual(find(html, money('USD')), price(162.1, 165.3));
+  assert.deepEqual(find(html, money('EUR')), price(188.3, 192.07));
+  assert.deepEqual(find(html, money('KES')), price(1.2464, 1.2713));
+  assert.equal(find(html, money('GBP')), null);
+});
+
+test('three tables: cash wins although it comes second, and an average never counts', () => {
+  const html = threeTables(NOW, [['USD', '161.1', '164.4'], ['KES', '1.21', '1.23']], [['USD', '161.5', '164.9']], [['USD', '163.6', '167.2'], ['AED', '46.1', '47.1']]);
+  assert.deepEqual(find(html, money('USD')), price(161.5, 164.9));
+  assert.deepEqual(find(html, money('KES')), price(1.21, 1.23));
+  assert.equal(find(html, money('AED')), null);
+});
+
+test('buying and selling have to make sense together', () => {
+  const rates = (buying: string, selling: string) => oneTable(NOW, [['USD', buying, selling]]);
+  wrong(find(rates('165.3', '162.1'), money('USD')), /higher than selling/);
+  wrong(find(rates('162.1', '1,653.00'), money('USD')), /too far apart/);
+  wrong(find(rates('162.1', '-'), money('USD')), /selling price is missing/);
+  wrong(find(rates('$162.1', '$165.3'), money('USD')), /not in birr/);
+  assert.equal(find(rates('-', '-'), money('USD')), null);
+  assert.deepEqual(find(rates('162.1 ETB', 'Br. 165.3'), money('USD')), price(162.1, 165.3));
+  // Headers in the other order, and without any.
+  assert.deepEqual(find(table(row('Currency', 'Selling', 'Buying'), row('USD', '165.3', '162.1')), money('USD')), price(162.1, 165.3));
+  assert.deepEqual(find(table(row('USD', '162.1', '165.3')), money('USD')), price(162.1, 165.3));
+  assert.deepEqual(find(table(row('USD', '162.1', '165.3', '2')), money('USD')), unclear, 'three numbers and no headers');
+  assert.deepEqual(find(table(row('Currency', 'Mid rate'), row('USD', '162.1')), money('USD')), unclear);
+  // Cash and transaction next to each other, with headers over two rows.
+  const wide = '<table><tr><th rowspan="2">Currency</th><th colspan="2">Transaction</th><th colspan="2">Cash</th></tr><tr><th>Buying</th><th>Selling</th><th>Buying</th><th>Selling</th></tr>'
+    + `${row('USD', '161', '164', '162', '165')}</table>`;
+  assert.deepEqual(find(wide, money('USD')), price(162, 165));
+  wrong(find(oneTable(NOW, [['USD', '162', '165'], ['USD', '163', '166']]), money('USD')), /twice/);
+});
+
+test('numbers', () => {
+  const values: [string, number | null][] = [
+    ['1,877.86', 1877.86], ['1 877.86', 1877.86], ['1.877,86', 1877.86], ['162,1768', 162.1768], ['12,345,678', 12345678], ['0.5', 0.5], ['1,87', 1.87],
+    ['1,8777.86', null], ['1.2.3', null], ['12,34,567', null], ['', null], ['.', null]];
+  for (const [text, value] of values) assert.equal(plainNumber(text), value, text);
+  for (const text of ['+1.2', '-3', '−3', '1.2%', '▲ 4', '(4)', '2.5*', '162 .17', 'about 5', '5 people', '12-14', '16:30', 'N/A', 'A$ 5', '']) assert.equal(numberIn(text), null, text);
+  assert.deepEqual(['162.17', 'ETB 162.17', '1,650.40 birr', 'US$2,650', '71.2 USD/bbl'].map((t) => numberIn(t)?.value), [162.17, 162.17, 1650.4, 2650, 71.2]);
+  // A footnote does not grow onto the number.
+  assert.equal(find(oneTable(NOW, [['USD', '162.1<sup>1</sup>', '165.3']]), money('USD')), null);
+});
+
+test('names and codes', () => {
+  const usd = money('USD', 'US dollar');
+  for (const cell of ['USD', 'usd', 'US Dollar', 'USD - US Dollar', 'US Dollar (USD)', 'USD/ETB', '1 USD']) assert.deepEqual(names(cell, usd), { per: 1 }, cell);
+  for (const cell of ['USDT', 'XUSD', 'EUR/USD', 'USD/EUR', 'ETB/USD', 'Dollar', 'USD 2026', '']) assert.equal(names(cell, usd), null, cell);
+  assert.deepEqual([names('100 JPY', money('JPY')), names('JPY (100)', money('JPY'))], [{ per: 100 }, { per: 100 }]);
+  const tele = share('TELE', 'Ethio Telecom');
+  for (const cell of ['TELE', 'Ethio Telecom', 'ETHIO TELECOM S.C.', 'TELE Ethio Telecom', 'TELE - Ethio telecom, Addis Ababa', 'Ethio Telecom (TELE)']) assert.ok(names(cell, tele), cell);
+  for (const cell of ['TELEBIRR', 'TELE BANK', 'Telecom', 'Ethio Telecom bond']) assert.equal(names(cell, tele), null, cell);
+  const gold = good('GOLD', 'Gold', 'USD per ounce');
+  assert.ok(names('Gold (USD/oz)', gold));
+  for (const cell of ['BARRICK GOLD CORP', 'Gold 18K', 'White gold']) assert.equal(names(cell, gold), null, cell);
+  assert.ok(names('Arabica coffee', good('', 'Coffee Arabica', '')));
+});
+
+test('for how many units a price is', () => {
+  const html = (...rows: string[]) => table(row('Currency', 'Unit', 'Buying', 'Selling'), ...rows);
+  assert.deepEqual(find(html(row('JPY', '100', '106.25', '108.38')), money('JPY')), price(1.0625, 1.0838));
+  assert.deepEqual(find(html(row('100 JPY', '', '106.25', '108.38')), money('JPY')), price(1.0625, 1.0838));
+  wrong(find(html(row('JPY', '37', '106.25', '108.38')), money('JPY')), /units/);
+});
+
+test('shares and commodities: the price, not the change, the day before, or the volume', () => {
+  const html = shares(NOW, [['AWAB', 'Awash Bank', '2,213.17', '1.10'], ['TELE', 'Ethio Telecom', '408.21', '-0.58'], ['ZERO', 'Zero', '0.00', '0']]);
+  assert.deepEqual(find(html, share('AWAB', 'Awash Bank')), price(2213.17));
+  assert.deepEqual(find(html, share('', 'Ethio Telecom')), price(408.21));
+  assert.equal(find(html, share('AWA', 'Awash')), null);
+  wrong(find(html, share('ZERO', 'Zero')), /zero/);
+  const one = (heads: string[], cells: string[]) => find(table(row('Company', ...heads), row('TELE', ...cells)), share('TELE', 'Ethio Telecom'));
+  assert.deepEqual(one(['Last traded price', 'Shares traded'], ['408', '500']), price(408));
+  assert.deepEqual(one(['Price per share', 'Number of shares'], ['408', '500']), price(408));
+  assert.deepEqual(one(['Price (USD)', 'Price (ETB)'], ['2.5', '408']), price(408));
+  wrong(one(['Price (USD)', 'Volume'], ['2.5', '500']), /usd and not in birr/);
+  assert.deepEqual(one(['Price', 'Rate'], ['2.5', '408']), unclear);
+  assert.deepEqual(one(['Volume', 'Change %'], ['500', '4']), unclear);
+  assert.equal(one(['Previous close'], ['408']), null);
+  assert.deepEqual(find(table(row('TELE', '408.21')), share('TELE', 'x')), price(408.21));
+  assert.deepEqual(find(table(row('TELE', '408.21', '500')), share('TELE', 'x')), unclear);
+
+  const list = goods(NOW, [['Gold', '2,650.40', 'USD/oz'], ['Coffee, Arabica', '342.10', 'USc/lb'], ['Wheat', '212', 'EUR/t'], ['Sesame', '1,490', 'USD per kg']]);
+  assert.deepEqual(find(list, good('GOLD', 'Gold', 'USD per ounce')), price(2650.4));
+  wrong(find(list, good('ARABICA', 'Coffee Arabica', 'USD per pound')), /cent per pound and not in USD per pound/);
+  wrong(find(list, good('WHEAT', 'Wheat', 'USD per tonne')), /eur per tonne/);
+  wrong(find(list, good('SESAME', 'Sesame', 'USD per tonne')), /per kilogram/);
+});
+
+test('days', () => {
+  const day = (text: string) => datesIn(text, NOW).map((d) => d.day);
+  for (const text of ['December 24, 2026', 'Dec. 24 2026', '24 December 2026', '24th Dec, 2026', '24-Dec-2026', '2026-12-24', '24/12/2026', '12/24/2026', '24.12.2026']) assert.deepEqual(day(text), ['2026-12-24'], text);
+  assert.deepEqual(day('12/11/2026'), [null], 'November or December');
+  assert.deepEqual(datesIn('03/04/2026', '2026-04-05')[0]!.day, '2026-04-03', 'only one of them was in the last days');
+  assert.deepEqual(day('31 November 2026, © 2026, Report 2022 - 2023, version 1.2.2026.4'), []);
+
+  const usd = money('USD');
+  const rates = (over: string) => oneTable(over, [['USD', '162.1', '165.3']]);
+  assert.deepEqual(find(rates('2026-12-23'), usd), price(162.1, 165.3, '2026-12-23'));
+  wrong(find(rates('2026-12-01'), usd), /old \(2026-12-01\)/);
+  wrong(find(rates('2026-12-27'), usd), /not come yet/);
+  const plain = table(row('Currency', 'Buying', 'Selling'), row('USD', '162.1', '165.3'));
+  assert.deepEqual(find(plain, usd), price(162.1, 165.3), 'without a day it is today');
+  assert.deepEqual(find(`${plain}<p>Last updated: 23 December 2026</p>`, usd), price(162.1, 165.3, '2026-12-23'));
+  assert.deepEqual(find(`${plain}<p>Our party was on 1 May 2020.</p>`, usd), price(162.1, 165.3));
+  assert.deepEqual(find(`<p>1 May 2020</p><p>${'Words. '.repeat(200)}</p>${plain}`, usd), price(162.1, 165.3), 'far away');
+  wrong(find(`<p>Applicable on 1 May 2020</p><p>${'Words. '.repeat(200)}</p>${plain}`, usd), /old/);
+  wrong(find(`<p>Date: 12/11/2026</p>${plain}`, usd), /two ways/);
+  // A day in each row, which is not the day a company was listed.
+  const dated = table(row('Symbol', 'Listed on date', 'Last price', 'Updated'), row('TELE', '1 May 2020', '408', '24 Dec 2026'));
+  assert.deepEqual(find(dated, share('TELE', 'x')), price(408, null, '2026-12-24'));
+  assert.deepEqual(dayAt([{ text: 'x', table: false }], 0, NOW), { day: NOW });
+});
+
+test('odd pages are read without failing, and quickly', () => {
+  for (const html of ['', '<table>', '<table><tr><td>USD', '<td>USD</td><td>1</td>', '</table></tr>', '<table><tr></tr></table>']) assert.equal(find(html, money('USD')), null, html);
+  // Forgotten end tags, and a table for the layout around the real one.
+  assert.deepEqual(find('<table><tr><td>USD<td>162.1<td>165.3<tr><td>EUR<td>188<td>192</table>', money('USD')), price(162.1, 165.3));
+  assert.deepEqual(find(`<table><tr><td>Menu</td><td>${oneTable(NOW, [['USD', '162.1', '165.3']])}</td></tr></table>`, money('USD')), price(162.1, 165.3));
+  const start = Date.now();
+  for (const html of ['<table>'.repeat(50_000), '<tr><td colspan=999 rowspan=999>1'.repeat(30_000), `<table>${row('USD', '1').repeat(20_000)}`, `<p>${'1 May '.repeat(100_000)}`, '<table><tr>' + '<td>1,'.repeat(100_000),
+    `<table>${row(`${'USD '.repeat(100)}`, '9'.repeat(400)).repeat(5000)}`]) find(html, money('USD'));
+  assert.ok(Date.now() - start < 8000, `${Date.now() - start} ms`);
+});
+
+test('what the AI says counts only when the page says it', () => {
+  const html = `<h1>Prices</h1><p>As of 24 December 2026</p><div>Gold</div><div>2,650.40 USD/oz</div><div>+12.5 (0.47%)</div><div>Silver</div><div>31.20 USD/oz</div>
+    <div>Brent crude</div><div>-1.10</div><div>71.35</div><p>Buying US Dollar USD</p><p>162.10</p><p>165.30</p><p>EUR 188.10 192.40</p>`;
+  const page = readPage(html);
+  const [gold, silver, brent] = [good('GOLD', 'Gold', 'USD per ounce'), good('SILVER', 'Silver', 'USD per ounce'), good('', 'Brent crude', 'USD per barrel')];
+  const usd = money('USD', 'US dollar');
+  const all = [gold, silver, brent, usd, money('EUR', 'Euro')];
+  const say = (item: Wanted, value: number, quote: string, over = {}) => verify(page, item, all, { item: 0, value, selling: null, unit: '', quote, ...over }, NOW);
+  assert.deepEqual(say(gold, 2650.4, 'Gold 2,650.40 USD/oz'), { value: 2650.4, selling: null, day: '2026-12-24' });
+  assert.deepEqual(say(brent, 71.35, 'Brent crude | -1.10 | 71.35'), { value: 71.35, selling: null, day: '2026-12-24' });
+  assert.deepEqual(say(usd, 162.1, 'USD 162.10 165.30', { selling: 165.3, unit: 'birr' }), { value: 162.1, selling: 165.3, day: '2026-12-24' });
+  for (const [why, result] of Object.entries({
+    'not on the page': say(gold, 2700, 'Gold 2,700 USD/oz'), 'another number than the quote': say(gold, 2650, 'Gold 2,650.40 USD/oz'),
+    'a cut number': say(gold, 2, 'Gold 2'), 'a longer cut': say(gold, 2650, 'Gold 2,650'), 'a change': say(gold, 12.5, 'Gold 2,650.40 USD/oz +12.5'),
+    'a percent': say(gold, 0.47, 'Gold 2,650.40 USD/oz +12.5 (0.47%'), 'a falling price': say(brent, 1.1, 'Brent crude -1.10'),
+    "another item's": say(gold, 31.2, 'Gold 2,650.40 USD/oz +12.5 (0.47%) Silver 31.20'), 'without the name': say(gold, 31.2, '31.20 USD/oz'),
+    'the year': say(gold, 2026, 'As of 24 December 2026 Gold'), 'another unit': say(gold, 2650.4, 'Gold 2,650.40 USD/oz', { unit: 'USD per gram' }),
+    'only one of the two': say(usd, 162.1, 'USD 162.10 165.30'), 'the wrong way round': say(usd, 165.3, 'USD 162.10 165.30', { selling: 162.1 }),
+    'the euro': say(usd, 188.1, 'USD 162.10 165.30 EUR 188.10 192.40', { selling: 192.4 }), nothing: say(gold, 2650.4, ''), 'zero': say(gold, 0, 'Gold 2,650.40'),
+  })) assert.equal(result, null, why);
+  assert.equal(pageText(page, [share('TELE', 'Ethio Telecom')]), null);
+  assert.match(pageText(page, [gold])!, /Gold\n2,650\.40 USD\/oz/);
+  const long = readPage(`<p>${'Other words. '.repeat(400)}</p>`.repeat(20) + html);
+  assert.match(pageText(long, [gold])!, /Gold\n2,650\.40/);
+  assert.ok(pageText(long, [gold])!.length < 20_001);
+});

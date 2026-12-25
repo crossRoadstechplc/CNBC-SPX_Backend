@@ -15,7 +15,7 @@ import { TEST_DATABASE_URL, requireLocal } from './database.ts';
 export const ORIGIN = 'http://localhost:8081';
 export const GOOGLE_ID = 'test-client.apps.googleusercontent.com';
 const SECRET = randomBytes(32).toString('hex');
-export const PLENTY = { all: 1e6, signIn: 1e6, like: 1e6, comment: 1e6, share: 1e6, shareLoggedOut: 1e6, view: 1e6, report: 1e6, search: 1e6, members: 1e6, memberChange: 1e6, ratesRefresh: 1e6, youtubeCheck: 1e6, newsroomRun: 1e6, outletSave: 1e6, youtubePage: 1e6, youtubeAdmin: 1e6 };
+export const PLENTY = { all: 1e6, signIn: 1e6, like: 1e6, comment: 1e6, share: 1e6, shareLoggedOut: 1e6, view: 1e6, report: 1e6, search: 1e6, members: 1e6, memberChange: 1e6, ratesRefresh: 1e6, youtubeCheck: 1e6, newsroomRun: 1e6, outletSave: 1e6, pricesRun: 1e6, youtubePage: 1e6, youtubeAdmin: 1e6 };
 
 /** Direct database access. Only for preparing data, checking stored values and cleaning up. */
 export const db = createPool(requireLocal(TEST_DATABASE_URL));

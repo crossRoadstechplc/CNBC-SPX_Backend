@@ -285,6 +285,8 @@ export function createNewsroom(config: Pick<Config, 'production' | 'geminiApiKey
   // ---------------------------------------------------------------- for the routes and src/index.ts
 
   return {
+    /** Shared with the prices, so that both keep to the same pause between requests. */
+    ai,
     getStatus,
     async set({ enabled, dailyLimit, extraTopics }: { enabled?: boolean; dailyLimit?: number; extraTopics?: string[] }) {
       await db.query(

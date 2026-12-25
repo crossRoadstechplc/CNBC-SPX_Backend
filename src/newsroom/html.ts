@@ -23,7 +23,7 @@ type Token = { text: string } | Tag;
 /** The contents of these are not text for people. */
 const RAW = new Set(['script', 'style', 'textarea', 'title', 'template', 'noscript', 'svg', 'iframe', 'xmp']);
 
-function* tokens(html: string): Generator<Token> {
+export function* tokens(html: string): Generator<Token> {
   // Not toLowerCase() on everything: for a few letters that changes the length, and with it every position.
   const lower = html.replace(/[A-Z]+/g, (s) => s.toLowerCase());
   let at = 0;

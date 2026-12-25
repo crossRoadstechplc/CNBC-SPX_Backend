@@ -14,6 +14,8 @@ import { memberRoutes } from './members.ts';
 import { createNewsroom, type Newsroom } from './newsroom/newsroom.ts';
 import { reviewRoutes } from './newsroom/review.ts';
 import { newsroomRoutes } from './newsroom/routes.ts';
+import { createPrices, type Prices } from './prices/prices.ts';
+import { priceAdminRoutes, priceRoutes } from './prices/routes.ts';
 import { createRates, ratesAdminRoutes, ratesRoutes, type Rates } from './rates.ts';
 import { createSessions } from './session.ts';
 import { createStorage, typeOf } from './storage.ts';
@@ -31,6 +33,7 @@ export interface AppOptions {
   rates?: Rates;
   youtubeFeed?: YouTubeFeed;
   newsroom?: Newsroom;
+  prices?: Prices;
 }
 
 const HEALTH_CACHE_MS = 15_000;
@@ -45,6 +48,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   const rates = options.rates ?? createRates(config, db);
   const youtubeFeed = options.youtubeFeed ?? createYouTubeFeed(config, db);
   const newsroom = options.newsroom ?? createNewsroom(config, db);
+  const prices = options.prices ?? createPrices(config, db, newsroom.ai);
 
   const app = express();
   app.disable('x-powered-by');
@@ -99,10 +103,11 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   app.use('/api', viewRoutes(config, db, sessions, limit, options.views));
   app.use('/api', editorialRoutes(db, sessions, limit));
   app.use('/api', ratesRoutes(db));
+  app.use('/api', priceRoutes(db));
   app.use('/api/admin/youtube', youtube.adminRoutes(youtubeFeedRoutes(youtubeFeed, limit)));
   app.use('/api/admin/members', memberRoutes(db, sessions, limit));
   app.use('/api/admin', adminRoutes(db, sessions, storage,
-    [ratesAdminRoutes(rates, limit), newsroomRoutes(db, newsroom, limit), reviewRoutes(db)], options.maxUploadBytes));
+    [ratesAdminRoutes(rates, limit), newsroomRoutes(db, newsroom, limit), reviewRoutes(db), priceAdminRoutes(db, prices, limit)], options.maxUploadBytes));
 
   app.use(() => {
     throw new ApiError('not_found', 'Not found.');

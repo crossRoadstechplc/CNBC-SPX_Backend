@@ -1,11 +1,12 @@
 // The homepage: what an admin chose, completed with the newest public items. Nothing is cached, so an item that was
-// just made private is gone from the very next answer. One visit costs six queries.
+// just made private is gone from the very next answer. One visit costs seven queries.
 import { z } from 'zod';
 
 import { CONTENT_CARD, isId } from './content.ts';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import { LEARN_ORDER, LEVELS, readFigures, readTopics, SUMMARY, type Kind, type Level } from './editorial.ts';
+import { readMarkets } from './prices/shown.ts';
 
 export const BLOCKS = ['stage', 'board', 'top', 'topics', 'start', 'voices', 'videos'] as const;
 type Block = (typeof BLOCKS)[number];
@@ -102,7 +103,7 @@ export async function getHomepage(db: Db, version: 'draft' | 'published') {
 
   // Enough of the newest items for every place, and the chosen ones, in one query for each kind of item.
   const newest = 'order by published_at desc, id desc';
-  const [videos, articles, topics, board] = await Promise.all([
+  const [videos, articles, topics, board, markets] = await Promise.all([
     db.query<Video>(
       `select ${CONTENT_CARD} from (
          select *, row_number() over (${newest}) as place, row_number() over (partition by topic ${newest}) as topic_place
@@ -120,6 +121,7 @@ export async function getHomepage(db: Db, version: 'draft' | 'published') {
        order by a.published_at desc, a.id desc`, [articleIds(settings)]).then((r) => r.rows),
     shown('topics') ? readTopics(db, false) : [],
     shown('board') ? readFigures(db, 'f.visible and f.on_board and newest.value is not null') : [],
+    shown('board') ? readMarkets(db, true) : [],
   ]);
   const learnPlace = new Map(articles.map((a) => [a.id, a.learn_place]));
   for (const article of articles) delete (article as Partial<typeof article>).learn_place;
@@ -181,7 +183,7 @@ export async function getHomepage(db: Db, version: 'draft' | 'published') {
   const otherOpinions = opinions.filter((a) => !usedArticles.has(a.id));
   const otherVideos = videos.filter((v) => !usedVideos.has(v.id));
   return {
-    blocks, stage, nextVideos, board, five, topStory, topics: inTopics, start,
+    blocks, stage, nextVideos, board, markets, five, topStory, topics: inTopics, start,
     voices: shown('voices') ? (otherOpinions.length ? otherOpinions : opinions).slice(0, VOICES) : [],
     videos: shown('videos') ? (otherVideos.length ? otherVideos : videos).slice(0, SHELF) : [],
   };

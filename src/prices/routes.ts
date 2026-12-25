@@ -1,0 +1,174 @@
+// The addresses for prices: two for everybody, and the admin ones, which are mounted inside the admin routes after the check that the
+// caller is an admin.
+import express, { type Router } from 'express';
+import { z } from 'zod';
+
+import { ids, needed, text, webAddress } from '../article-input.ts';
+import { isId, requireId } from '../content.ts';
+import { transaction, type Db } from '../db.ts';
+import { ApiError } from '../errors.ts';
+import { json, parse } from '../http.ts';
+import type { createLimits } from '../limits.ts';
+import { checkAddress, Problem } from '../newsroom/web.ts';
+import { currencyProblem } from './find.ts';
+import { daysBetween, today } from './page.ts';
+import type { Prices } from './prices.ts';
+import { KINDS, ON_HOME, readHistory, readMarkets } from './shown.ts';
+
+const kind = z.enum(KINDS);
+const DECIMALS = 'The number of decimals must be a whole number from 0 to 6.';
+const sourceInput = z.strictObject({ kind, name: needed(100, 'The name'), url: text(1000, 'The address'), enabled: z.boolean() });
+const itemInput = z.strictObject({
+  kind, name: needed(100, 'The name'),
+  code: text(12, 'The code').transform((c) => c.toUpperCase()).refine((c) => /^([A-Z0-9][A-Z0-9.\-]*)?$/.test(c), { error: 'The code can only have letters, digits, points and hyphens.' }),
+  unit: text(30, 'The unit'), decimals: z.int({ error: DECIMALS }).min(0, { error: DECIMALS }).max(6, { error: DECIMALS }), onHome: z.boolean(), visible: z.boolean(),
+});
+const PRICE = 'The price must be a number above zero.';
+const amount = z.number({ error: PRICE }).positive({ error: PRICE }).lt(1e12, { error: PRICE });
+const WHEN = 'Please give the day of the price.';
+const typedInput = z.strictObject({
+  value: amount, selling: amount.nullish(), sourceName: needed(100, 'The source'), sourceUrl: webAddress('The address of the source').optional(),
+  asOf: z.union([z.iso.datetime({ offset: true }), z.iso.date()], { error: WHEN }).transform((v) => new Date(v))
+    .refine((d) => d.getTime() > Date.UTC(1990, 0, 1), { error: WHEN }).refine((d) => daysBetween(today(d.getTime()), today()) >= 0, { error: 'That day has not come yet.' }),
+});
+const orderInput = z.strictObject({ kind, ids: ids(1000, 'The list is too long.') });
+const heldInput = z.strictObject({ ids: ids(1000, 'The list is too long.').refine((list) => list.length > 0, { error: 'Please choose a price.' }) });
+
+export function priceRoutes(db: Db): Router {
+  const router = express.Router();
+  router.get('/prices', json(async () => readMarkets(db, false)));
+  router.get('/prices/:id/history', json(async (req) => {
+    const history = await readHistory(db, requireId(req.params.id));
+    if (!history) throw new ApiError('not_found', 'This price is no longer available.');
+    return history;
+  }));
+  return router;
+}
+
+export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeof createLimits>): Router {
+  const router = express.Router();
+  const body = express.json({ limit: '50kb' });
+  const idOf = (value: unknown, what: string) => {
+    if (!isId(value)) throw new ApiError('not_found', `This ${what} no longer exists.`);
+    return value;
+  };
+  const addressOf = (url: string) => {
+    try {
+      return checkAddress(url).href;
+    } catch (error) {
+      if (error instanceof Problem) throw new ApiError('invalid', error.message);
+      throw error;
+    }
+  };
+
+  router.get('/prices', json(async () => prices.getAdmin()));
+  router.put('/prices', body, json(async (req) => prices.set(parse(z.strictObject({ automatic: z.boolean() }), req.body).automatic)));
+  router.post('/prices/run', limit('pricesRun'), body, json(async (req) => prices.runNow(parse(z.strictObject({ kind: kind.optional() }), req.body ?? {}).kind)));
+
+  /** All ids of the kind have to be there, so that two people who sort at the same time notice it. */
+  const order = (table: 'price_sources' | 'price_items') => json(async (req) => {
+    const input = parse(orderInput, req.body);
+    await transaction(db, async (client) => {
+      const { rows } = await client.query<{ id: string }>(`select id from ${table} where kind = $1 order by id for update`, [input.kind]);
+      if (rows.length !== input.ids.length || rows.some((r) => !input.ids.includes(r.id))) throw new ApiError('invalid', 'The list has changed. Please load it again.');
+      await client.query(`update ${table} t set position = x.n from unnest($1::uuid[]) with ordinality as x (id, n) where t.id = x.id`, [input.ids]);
+    });
+  });
+  const remove = (table: 'price_sources' | 'price_items', what: string) => json(async (req) => {
+    const { rowCount } = await db.query(`delete from ${table} where id = $1`, [idOf(req.params.id, what)]);
+    if (!rowCount) throw new ApiError('not_found', `This ${what} no longer exists.`);
+  });
+
+  router.put('/prices/sources/order', body, order('price_sources'));
+  router.post('/prices/sources', limit('outletSave'), body, json(async (req) => {
+    const s = parse(sourceInput, req.body);
+    await db.query(
+      `insert into price_sources (kind, name, url, enabled, position) select $1, $2, $3, $4, coalesce(max(position), 0) + 1 from price_sources where kind = $1`,
+      [s.kind, s.name, addressOf(s.url), s.enabled]);
+  }));
+  router.put('/prices/sources/:id', limit('outletSave'), body, json(async (req) => {
+    const id = idOf(req.params.id, 'outlet');
+    const s = parse(sourceInput, req.body);
+    const url = addressOf(s.url);
+    await transaction(db, async (client) => {
+      const { rows: [old] } = await client.query<{ kind: string; url: string }>('select kind, url from price_sources where id = $1 for update', [id]);
+      if (!old) throw new ApiError('not_found', 'This outlet no longer exists.');
+      if (old.kind !== s.kind) throw new ApiError('invalid', 'The kind of an outlet cannot be changed.');
+      await client.query('update price_sources set name = $2, url = $3, enabled = $4 where id = $1', [id, s.name, url, s.enabled]);
+      if (old.url === url) return;
+      // Another page is another outlet in all but name: what waited came from the old one, and a person looks at the first new prices.
+      await client.query('update price_sources set page_since = clock_timestamp(), last_checked_at = null, last_success_at = null, problem = null where id = $1', [id]);
+      await client.query(`delete from price_values where source_id = $1 and status <> 'live'`, [id]);
+    });
+  }));
+  // What it said goes with it.
+  router.delete('/prices/sources/:id', remove('price_sources', 'outlet'));
+
+  const checkHome = async (client: Pick<Db, 'query'>, itemKind: string, id: string | null) => {
+    const { rows: [row] } = await client.query<{ n: number }>(
+      'select count(*)::int as n from price_items where kind = $1 and on_home and id is distinct from $2::uuid', [itemKind, id]);
+    if (row!.n >= ON_HOME) throw new ApiError('invalid', `At most ${ON_HOME} of a kind can be on the homepage. Please take another one off first.`);
+  };
+  router.put('/prices/items/order', body, order('price_items'));
+  router.post('/prices/items', body, json(async (req) => {
+    const i = parse(itemInput, req.body);
+    if (i.onHome) await checkHome(db, i.kind, null);
+    await db.query(
+      `insert into price_items (kind, name, code, unit, decimals, on_home, visible, position)
+       select $1, $2, $3, $4, $5, $6, $7, coalesce(max(position), 0) + 1 from price_items where kind = $1`, [i.kind, i.name, i.code, i.unit, i.decimals, i.onHome, i.visible]);
+  }));
+  router.put('/prices/items/:id', body, json(async (req) => {
+    const id = idOf(req.params.id, 'item');
+    const i = parse(itemInput, req.body);
+    await transaction(db, async (client) => {
+      const { rows: [old] } = await client.query<{ kind: string; code: string; unit: string; on_home: boolean }>('select kind, code, unit, on_home from price_items where id = $1 for update', [id]);
+      if (!old) throw new ApiError('not_found', 'This item no longer exists.');
+      if (old.kind !== i.kind) throw new ApiError('invalid', 'The kind of an item cannot be changed.');
+      if (i.onHome && !old.on_home) await checkHome(client, i.kind, id);
+      await client.query('update price_items set name = $2, code = $3, unit = $4, decimals = $5, on_home = $6, visible = $7 where id = $1',
+        [id, i.name, i.code, i.unit, i.decimals, i.onHome, i.visible]);
+      if (old.code === i.code && old.unit === i.unit) return;
+      await client.query('update price_items set meaning_since = clock_timestamp(), problem = null where id = $1', [id]);
+      await client.query(`delete from price_values where item_id = $1 and status <> 'live'`, [id]);
+    });
+  }));
+  router.delete('/prices/items/:id', remove('price_items', 'item'));
+
+  router.post('/prices/items/:id/value', body, json(async (req) => {
+    const id = idOf(req.params.id, 'item');
+    const input = parse(typedInput, req.body);
+    const selling = input.selling ?? null;
+    await transaction(db, async (client) => {
+      const { rows: [item] } = await client.query<{ kind: string }>('select kind from price_items where id = $1 for update', [id]);
+      if (!item) throw new ApiError('not_found', 'This item no longer exists.');
+      if (item.kind !== 'currency' && selling !== null) throw new ApiError('invalid', 'Only currencies have a selling price.');
+      const problem = item.kind === 'currency' ? currencyProblem(input.value, selling) : null;
+      if (problem) throw new ApiError('invalid', `Please check the numbers: ${problem}.`);
+      await client.query(
+        `insert into price_values (item_id, typed_name, typed_url, value, selling, day, as_of, status) values ($1, $2, $3, $4, $5, $6, $7, 'live')
+         on conflict (item_id, origin, day) where status = 'live' do update set typed_name = excluded.typed_name, typed_url = excluded.typed_url,
+           value = excluded.value, selling = excluded.selling, as_of = excluded.as_of, saved_at = now()`,
+        [id, input.sourceName, input.sourceUrl ?? null, input.value, selling, today(input.asOf.getTime()), input.asOf]);
+    });
+  }));
+
+  /** What somebody else has decided or a round has replaced in the meantime is left out. Only when nothing is left, it is an error. */
+  const decide = (status: 'live' | 'rejected') => json(async (req) => {
+    const { ids: chosen } = parse(heldInput, req.body);
+    await transaction(db, async (client) => {
+      // The items first, in the same order as a round, so that the two never wait for each other.
+      await client.query('select 1 from price_items where id in (select item_id from price_values where id = any($1::uuid[])) order by id for update', [chosen]);
+      if (status === 'live') {
+        await client.query(
+          `delete from price_values old using price_values v where v.id = any($1::uuid[]) and v.status = 'held'
+             and old.item_id = v.item_id and old.origin = v.origin and old.day = v.day and old.status = 'live'`, [chosen]);
+      }
+      const { rowCount } = await client.query(
+        `update price_values set status = $2, saved_at = clock_timestamp() where id = any($1::uuid[]) and status = 'held'`, [chosen, status]);
+      if (!rowCount) throw new ApiError('not_found', 'These prices no longer wait. Please load the page again.');
+    });
+  });
+  router.post('/prices/approve', body, decide('live'));
+  router.post('/prices/reject', body, decide('rejected'));
+  return router;
+}

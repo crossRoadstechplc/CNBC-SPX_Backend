@@ -27,7 +27,7 @@ test('004 keeps every existing video, like and comment', async () => {
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments') };
 
-  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql']);
+  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql']);
   assert.deepEqual(await migrate(url), []);
   const now = await read('content');
   assert.equal(now.length, 30);
@@ -73,7 +73,7 @@ test('009 keeps everything, guesses honest dates, and puts only unfinished YouTu
     insert into comments (content_id, author_id, author_name, body) select k.id, p.id, p.display_name, 'Hi' from content k, profiles p;`);
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments'), homepage: await read('homepage') };
-  assert.deepEqual(await migrate(url), ['009_newsroom.sql']);
+  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql']);
   assert.deepEqual(await migrate(url), []);
 
   const now = await read('content');
@@ -101,6 +101,9 @@ test('009 keeps everything, guesses honest dates, and puts only unfinished YouTu
     { name: 'Shega', url: 'https://shega.co/rss', enabled: true },
     { name: 'The Reporter', url: 'https://www.thereporterethiopia.com/', enabled: false },
   ]);
+
+  assert.deepEqual((await pool.query('select automatic, last_run_at, run_id from prices')).rows, [{ automatic: true, last_run_at: null, run_id: null }]);
+  assert.deepEqual((await pool.query('select 1 from price_values')).rows, [], 'no price is invented');
 
   // The API that is still running for a moment knows nothing of the new columns, and also publishes what waits.
   await pool.query(`insert into content (title, source, youtube_id) values ('Old way', 'youtube', 'aqz-KE-bpKQ')`);

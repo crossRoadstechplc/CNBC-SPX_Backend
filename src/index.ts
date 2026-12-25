@@ -4,6 +4,7 @@ import { createPool } from './db.ts';
 import { startSuperAdmins } from './members.ts';
 import { pendingMigrations } from './migrations.ts';
 import { createNewsroom } from './newsroom/newsroom.ts';
+import { createPrices } from './prices/prices.ts';
 import { createRates } from './rates.ts';
 import { createYouTubeFeed } from './youtube-feed.ts';
 
@@ -28,7 +29,8 @@ await startSuperAdmins(config, db);
 const rates = createRates(config, db);
 const youtubeFeed = createYouTubeFeed(config, db);
 const newsroom = createNewsroom(config, db);
-const app = await createApp(config, db, { rates, youtubeFeed, newsroom });
+const prices = createPrices(config, db, newsroom.ai);
+const app = await createApp(config, db, { rates, youtubeFeed, newsroom, prices });
 const server = app.listen(config.port, '0.0.0.0', (error) => {
   if (error) stop(`Could not listen on port ${config.port}: ${error.message}`);
   console.log(`API ready on port ${config.port} (public address ${config.apiUrl}, ${config.sessionTransport} sessions, `
@@ -36,6 +38,7 @@ const server = app.listen(config.port, '0.0.0.0', (error) => {
   rates.start();
   youtubeFeed.start();
   newsroom.start();
+  prices.start();
 });
 // Long enough for a 500 MB upload on a slow line. Stalled uploads are cut off much earlier (admin.ts).
 server.requestTimeout = 2 * 60 * 60 * 1000;
@@ -46,7 +49,7 @@ function shutDown(signal: string) {
   stopping = true;
   rates.stop();
   youtubeFeed.stop();
-  const newsroomStopped = newsroom.stop().catch(() => {});
+  const roundsStopped = Promise.all([newsroom.stop(), prices.stop()]).catch(() => {});
   console.log(`${signal}: finishing open requests.`);
   // Hosts usually allow 30 seconds before they end the process by force.
   setTimeout(() => {
@@ -54,7 +57,7 @@ function shutDown(signal: string) {
     process.exit(1);
   }, 25_000).unref();
   server.close(async () => {
-    await newsroomStopped;
+    await roundsStopped;
     await db.end().catch(() => {});
     process.exit(0);
   });

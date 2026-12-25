@@ -29,6 +29,9 @@ const CONSTRAINTS: Record<string, string> = {
   content_video_path_key: 'That video is already used by another item.',
   content_public_complete: 'Public content needs a title, a synopsis and a transcript.',
   news_outlets_url_key: 'That outlet is already in the list.',
+  price_items_code_once: 'Another item of this kind already has that code.',
+  price_items_name_once: 'That item is already in the list.',
+  price_sources_once: 'That page is already in the list.',
   terms_once: 'That word is already in the list.',
 };
 

@@ -330,7 +330,7 @@ test('007 on a database in use: everybody keeps their role, and nobody is a supe
     }
     await old.pool.query(`insert into "user" (name, email, "emailVerified") values ('A', 'a@x.test', true), ('B', 'b@x.test', false), ('C', 'c@x.test', false);
       update profiles set is_admin = true where display_name = 'A'; update profiles set is_banned = true where display_name = 'B'`);
-    assert.deepEqual(await migrate(old.url), ['007_members.sql', '008_views.sql', '009_newsroom.sql']);
+    assert.deepEqual(await migrate(old.url), ['007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql']);
     assert.deepEqual((await old.pool.query('select display_name, is_admin, is_banned, is_superadmin from profiles order by 1')).rows.map((r) => Object.values(r)),
       [['A', true, false, false], ['B', false, true, false], ['C', false, false, false]]);
     assert.equal(await applySuperAdmins(old.pool, ['a@x.test', 'c@x.test']), 1);

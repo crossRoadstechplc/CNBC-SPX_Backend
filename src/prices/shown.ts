@@ -1,0 +1,70 @@
+// Which price of an item is shown, on the website and in the CMS.
+import { isoTime, type Db } from '../db.ts';
+import type { PriceKind } from './find.ts';
+import { daysBetween, today } from './page.ts';
+
+export const KINDS = ['currency', 'commodity', 'share'] as const satisfies PriceKind[];
+/** After this many days an outlet's price only counts when nobody has a newer one. */
+const FRESH_DAYS = 3;
+export const ON_HOME = 5;
+
+export interface Price {
+  sourceId: string | null; sourceName: string; sourceUrl: string | null;
+  value: number; selling: number | null; changePercent: number | null; asOf: string;
+}
+interface ItemRow { id: string; kind: PriceKind; name: string; code: string; unit: string; decimals: number; position: number; onHome: boolean; visible: boolean; problem: string | null }
+interface NewestRow extends Omit<Price, 'changePercent'> { itemId: string; enabled: boolean; day: string; before: number | null }
+
+/** Every item of the site with the price that is shown and those of the other outlets. */
+export async function readItems(db: Pick<Db, 'query'>, where = 'true', values: unknown[] = []) {
+  const { rows: items } = await db.query<ItemRow>(
+    `select id, kind, name, code, unit, decimals, position, on_home as "onHome", visible, problem from price_items i where ${where} order by position, name, id`, values);
+  if (!items.length) return [];
+  const { rows: newest } = await db.query<NewestRow>(
+    `select o.item as "itemId", o.source as "sourceId", coalesce(o.name, v.typed_name) as "sourceName", coalesce(o.url, v.typed_url) as "sourceUrl", o.enabled,
+       v.value, v.selling, ${isoTime('v.as_of')} as "asOf", v.day::text as day, b.value as before
+     from (
+       select i.id as item, s.id as source, s.name, s.url, s.enabled, s.position from price_items i join price_sources s on s.kind = i.kind where i.id = any($1::uuid[])
+       union all select id, null, null, null, true, 0 from unnest($1::uuid[]) as x (id)) o
+     cross join lateral (select * from price_values where item_id = o.item and status = 'live'
+       and origin = coalesce(o.source, '00000000-0000-0000-0000-000000000000') order by day desc limit 1) v
+     left join lateral (select value from price_values where item_id = o.item and status = 'live' and origin = v.origin and day < v.day order by day desc limit 1) b on true
+     order by o.position, o.name, o.source`, [items.map((i) => i.id)]);
+  const now = today();
+  const price = (r: NewestRow): Price => ({
+    sourceId: r.sourceId, sourceName: r.sourceName, sourceUrl: r.sourceUrl, value: r.value, selling: r.selling,
+    changePercent: r.before === null ? null : Number(((r.value / r.before - 1) * 100).toFixed(4)), asOf: r.asOf });
+  return items.map((item) => {
+    const mine = newest.filter((r) => r.itemId === item.id);
+    const outlets = mine.filter((r) => r.sourceId !== null);
+    const typed = mine.find((r) => r.sourceId === null);
+    const fresh = outlets.filter((r) => r.enabled && daysBetween(r.day, now) <= FRESH_DAYS);
+    const read = fresh[0] ?? outlets.reduce<NewestRow | undefined>((best, r) => (!best || r.day > best.day ? r : best), undefined);
+    const shown = typed && (!read || typed.day >= read.day) ? typed : read;
+    return { item, price: shown ? price(shown) : null, others: fresh.filter((r) => r !== shown).map(price) };
+  });
+}
+
+/** What visitors see. On the homepage only the chosen items, and without the other outlets. */
+export async function readMarkets(db: Pick<Db, 'query'>, home: boolean) {
+  const all = (await readItems(db, 'i.visible')).filter((i) => i.price);
+  return KINDS.flatMap((kind) => {
+    const mine = all.filter((i) => i.item.kind === kind);
+    const items = (home ? mine.filter((i) => i.item.onHome).slice(0, ON_HOME) : mine).map(({ item: { id, name, code, unit, decimals }, price, others }) => (
+      { id, kind, name, code, unit, decimals, price: price!, others: home ? [] : others }));
+    // Of all of them, so that one sentence can sum up the day. Counted as shown, with two decimals.
+    const ways = mine.flatMap(({ price }) => (price!.changePercent === null ? [] : [Math.sign(Math.round(price!.changePercent * 100))]));
+    const count = (way: number) => ways.filter((w) => w === way).length;
+    return items.length ? [{ kind, items, total: mine.length, moves: { up: count(1), down: count(-1), same: count(0) } }] : [];
+  });
+}
+
+/** From the outlet that is shown. Null when visitors cannot see the item. */
+export async function readHistory(db: Pick<Db, 'query'>, id: string) {
+  const [item] = await readItems(db, 'i.visible and i.id = $1', [id]);
+  if (!item?.price) return null;
+  return (await db.query<{ asOf: string; value: number }>(
+    `select ${isoTime('as_of')} as "asOf", value from (
+       select as_of, day, value from price_values where item_id = $1 and status = 'live' and origin = coalesce($2::uuid, '00000000-0000-0000-0000-000000000000')
+       order by day desc limit 1000) v order by day`, [id, item.price.sourceId])).rows;
+}
