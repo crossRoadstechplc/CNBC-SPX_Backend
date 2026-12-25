@@ -27,6 +27,8 @@ services:
         sync: false
       - key: YOUTUBE_NEW_VIDEOS # New videos of the channel: private waits for an editor, public shows them at once, off never adds any.
         value: private
+      - key: GEMINI_API_KEY # Google Gemini, for drafts of articles from news outlets. Without it, nothing is drafted. Fill in the dashboard, never here.
+        sync: false
       - key: APP_URL # The website. People come back here after logging in with Google.
         value: https://cnbc-spx.vercel.app
       - key: WEB_ORIGINS # The old address and local testing. Remove localhost at launch.

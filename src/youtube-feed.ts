@@ -164,7 +164,9 @@ export function createYouTubeFeed(
     const isPublic = visibility === 'public';
     // One transaction for each video, so each has its own time and the newest ends on top.
     const { rows: [item] } = await client.query<{ id: string }>(
-      `insert into content (kind, source, youtube_id, title, synopsis, transcript, visibility) values ('video', 'youtube', $1, $2, $3, $4, $5) returning id`,
+      // A private one waits on the review page for a person.
+      `insert into content (kind, source, youtube_id, title, synopsis, transcript, visibility, awaiting_review, awaiting_since)
+       values ('video', 'youtube', $1, $2, $3, $4, $5, $5 = 'private', case when $5 = 'private' then now() end) returning id`,
       [video.id, video.title, video.description || (isPublic ? video.title : ''), isPublic ? NO_TRANSCRIPT : '', visibility]);
     return item!.id;
   });

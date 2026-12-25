@@ -3,74 +3,25 @@
 import express, { type Router } from 'express';
 import { z } from 'zod';
 
+import {
+  allExist, articleInput, checkLinks, checkPublish, columnsOf, ids, insertArticle, needed, PUBLISH_COLUMNS, saveLinks, text, webAddress,
+} from './article-input.ts';
 import { isId } from './content.ts';
 import { transaction, type Db } from './db.ts';
-import {
-  articleKind, learnLevel, listArticles, readArticle, readFigures, readFilter, readTopics, TERM, TOPICS, topicSlug, WRITER,
-} from './editorial.ts';
+import { learnLevel, listArticles, readArticle, readFigures, readFilter, readTopics, TERM, TOPICS, WRITER } from './editorial.ts';
 import { ApiError } from './errors.ts';
 import { checkHomepage, getHomepage, homepageSettings, readHomepageSettings } from './homepage.ts';
 import { json, parse } from './http.ts';
 import { countSamples, deleteSamples } from './samples/manage.ts';
 
 const invalid = (message: string) => new ApiError('invalid', message);
-const text = (max: number, what: string) =>
-  z.string({ error: `${what} is missing.` }).trim().max(max, { error: `${what} can have at most ${max.toLocaleString('en')} characters.` });
-const needed = (max: number, what: string) => text(max, what).refine((s) => s !== '', { error: `${what} is missing.` });
-
-const isHttps = (value: string) => {
-  if (value.length > 2000 || /[\s"'<>\\]/.test(value) || !value.startsWith('https://')) return false;
-  try {
-    const url = new URL(value);
-    return !url.username && !url.password && url.hostname.includes('.');
-  } catch {
-    return false;
-  }
-};
-/** Null, or an empty field, means no picture. */
-const picture = (what: string) => z.string().trim().nullable()
-  .refine((v) => !v || isHttps(v), { error: `${what} must be a full address that starts with https://.` }).transform((v) => v || null);
-const ids = (max: number, tooMany: string) => z.array(z.string()).max(max, { error: tooMany })
-  .refine((list) => list.every(isId), { error: 'Please choose items from the list.' }).transform((list) => [...new Set(list.map((i) => i.toLowerCase()))]);
-const oneId = (what: string) => z.string().nullable()
-  .refine((v) => v === null || isId(v), { error: `Please choose ${what} from the list.` }).transform((v) => v?.toLowerCase() ?? null);
-
-const articleInput = z.strictObject({
-  kind: articleKind,
-  topic: topicSlug.nullable(),
-  title: needed(200, 'The title'),
-  summary: text(500, 'The summary'),
-  keyPoints: z.array(text(300, 'A point of the short version')).transform((points) => points.filter(Boolean))
-    .refine((points) => points.length <= 3, { error: 'The short version can have at most 3 points.' }),
-  body: text(60_000, 'The text')
-    .refine((s) => !/<\/?[a-z][^<>]*>|<!--/i.test(s), { error: 'The text contains HTML code. Please paste it as plain text.' })
-    .refine((s) => !/\]\(\s*(?!https:\/\/)/i.test(s), { error: 'Links in the text must start with https://.' }),
-  imageUrl: picture('The picture'),
-  imageAlt: text(300, 'The picture description'),
-  imageCredit: text(200, 'The picture credit'),
-  level: learnLevel.nullable(),
-  writerId: oneId('the writer'),
-  videoId: oneId('the video'),
-  termIds: ids(20, 'An article can have at most 20 words to know.'),
-  figureIds: ids(10, 'An article can have at most 10 figures.'),
-  isSample: z.boolean(),
-  visibility: z.enum(['public', 'private']),
-});
-type ArticleInput = z.output<typeof articleInput>;
-
-const COLUMNS = {
-  kind: 'kind', topic: 'topic', title: 'title', summary: 'summary', keyPoints: 'key_points', body: 'body', imageUrl: 'image_url',
-  imageAlt: 'image_alt', imageCredit: 'image_credit', level: 'level', writerId: 'writer_id', videoId: 'video_id',
-  isSample: 'is_sample', visibility: 'visibility',
-} satisfies Partial<Record<keyof ArticleInput, string>>;
-
 const topicInput = z.strictObject({
   name: needed(60, 'The name'), intro: text(300, 'The introduction'), visible: z.boolean(),
   figureIds: ids(3, 'A topic can show at most 3 figures.'),
 }).partial();
 const writerInput = z.strictObject({
   name: needed(100, 'The name'), role: text(100, 'The role'), bio: text(1000, 'The text about the writer'),
-  photoUrl: picture('The photo'), isSample: z.boolean(),
+  photoUrl: webAddress('The photo'), isSample: z.boolean(),
 });
 const termInput = z.strictObject({ term: needed(100, 'The word'), meaning: needed(1000, 'The meaning'), isSample: z.boolean() });
 const figureInput = z.strictObject({
@@ -103,46 +54,6 @@ export function editorialAdminRoutes(db: Db, removeFile: (name: string) => Promi
 
   // ---------------------------------------------------------------- articles
 
-  type Client = Pick<Db, 'query'>;
-  const allExist = async (client: Client, table: 'terms' | 'figures', list: string[]) =>
-    // The locks keep the rows from being deleted before the links to them are saved.
-    (await client.query(`select id from ${table} where id = any($1::uuid[]) for key share`, [list])).rows.length === list.length;
-
-  async function checkLinks(client: Client, values: Partial<ArticleInput>) {
-    if (values.writerId && !(await client.query('select 1 from writers where id = $1 for key share', [values.writerId])).rows.length) {
-      throw invalid('That writer no longer exists. Please choose another one.');
-    }
-    if (values.videoId && !(await client.query(`select 1 from content where id = $1 and kind = 'video' for key share`, [values.videoId])).rows.length) {
-      throw invalid('That video no longer exists. Please choose another one.');
-    }
-    if (values.termIds && !(await allExist(client, 'terms', values.termIds))) throw invalid('One of the words to know no longer exists. Please check the list.');
-    if (values.figureIds && !(await allExist(client, 'figures', values.figureIds))) throw invalid('One of the figures no longer exists. Please check the list.');
-  }
-
-  function checkPublish(a: Pick<ArticleInput, 'kind' | 'topic' | 'summary' | 'body' | 'level' | 'visibility'>) {
-    if (a.visibility !== 'public') return;
-    const missing = [
-      !a.summary && 'a summary', !a.body && 'the text', !a.topic && a.kind !== 'opinion' && 'a topic',
-      !a.level && a.kind === 'explainer' && 'a level',
-    ].filter((m) => m !== false);
-    if (missing.length) {
-      const list = missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0];
-      throw invalid(`Before this can be public, please add ${list}.`);
-    }
-  }
-
-  async function saveLinks(client: Client, articleId: string, values: Partial<ArticleInput>) {
-    for (const [list, table, column] of [[values.termIds, 'article_terms', 'term_id'], [values.figureIds, 'article_figures', 'figure_id']] as const) {
-      if (!list) continue;
-      await client.query(`delete from ${table} where article_id = $1`, [articleId]);
-      await client.query(
-        `insert into ${table} (article_id, ${column}, position) select $1, x.id, x.n from unnest($2::uuid[]) with ordinality as x (id, n)`,
-        [articleId, list]);
-    }
-  }
-  const columnsOf = (values: Partial<ArticleInput>) =>
-    (Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]).filter((n) => values[n] !== undefined);
-
   router.get('/articles', json(async (req) => listArticles(db, true, readFilter(req.query), req.query.cursor)));
 
   router.get('/articles/:id', json(async (req) => {
@@ -155,34 +66,28 @@ export function editorialAdminRoutes(db: Db, removeFile: (name: string) => Promi
     const values = parse(articleInput, req.body);
     if (values.kind !== 'explainer') values.level = null;
     checkPublish(values);
-    return transaction(db, async (client) => {
-      await checkLinks(client, values);
-      const names = columnsOf(values);
-      const { rows: [row] } = await client.query(
-        `insert into content (${names.map((n) => COLUMNS[n]).join(', ')}) values (${names.map((_, i) => `$${i + 1}`).join(', ')}) returning id`,
-        names.map((n) => values[n]));
-      await saveLinks(client, row.id, values);
-      return readArticle(client, row.id, true);
-    });
+    return transaction(db, async (client) => readArticle(client, await insertArticle(client, values), true));
   }));
 
-  router.patch('/articles/:id', body, json(async (req) => {
+  router.patch('/articles/:id', body, json(async (req, res) => {
     const id = idOf(req.params.id, 'article');
     const values = parse(articleInput.partial(), req.body);
     return transaction(db, async (client) => {
       const { rows: [old] } = await client.query(
-        `select kind, topic, summary, body, level, visibility from content where id = $1 and kind <> 'video' for update`, [id]);
+        `select ${PUBLISH_COLUMNS}, awaiting_review as waited from content where id = $1 and kind <> 'video' for update`, [id]);
       if (!old) throw gone('article');
       if ((values.kind ?? old.kind) !== 'explainer') values.level = null;
       const next = { ...old, ...values };
-      checkPublish(next);
+      checkPublish(next, old);
       await checkLinks(client, values);
-      const names = columnsOf(values);
-      if (names.length) {
+      const columns = columnsOf(values);
+      if (columns.length) {
         await client.query(
-          `update content set ${names.map((n, i) => `${COLUMNS[n]} = $${i + 2}`).join(', ')}
-             ${next.level === old.level ? '' : ', learn_position = null'} where id = $1`, [id, ...names.map((n) => values[n])]);
+          `update content set ${columns.map((c, i) => `${c.column} = $${i + 2}`).join(', ')}
+             ${next.level === old.level ? '' : ', learn_position = null'} where id = $1`, [id, ...columns.map((c) => c.value)]);
       }
+      // The database has just taken it off the review list.
+      if (old.waited && next.visibility === 'public') await client.query('update content set reviewed_by = $2 where id = $1', [id, res.locals.user.id]);
       await saveLinks(client, id, values);
       return readArticle(client, id, true);
     });

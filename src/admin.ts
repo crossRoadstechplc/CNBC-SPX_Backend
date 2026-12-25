@@ -33,7 +33,7 @@ const COLUMNS: Record<keyof Input, string> = {
 };
 const IDLE_UPLOAD_MS = 60_000;
 
-export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, rates: Router, maxBytes = MAX_BYTES): Router {
+export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, more: Router[], maxBytes = MAX_BYTES): Router {
   const router = express.Router();
   // Runs before any body is read. The moderation functions in the database check it again.
   router.use(async (req, res, next) => {
@@ -50,7 +50,7 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, r
     storage.remove(name).catch((error: Error) => console.error(`Could not remove video ${name}:`, error.message));
 
   router.use(editorialAdminRoutes(db, removeFile));
-  router.use(rates);
+  for (const routes of more) router.use(routes);
 
   router.get('/content', json(async (req) => listContent(db, 'created_at', req.query.cursor)));
 
@@ -71,13 +71,13 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, r
     return row;
   }));
 
-  router.patch('/content/:id', body, json(async (req) => {
+  router.patch('/content/:id', body, json(async (req, res) => {
     if (!isId(req.params.id)) throw gone();
     const id = req.params.id;
     const values = parse(input.partial(), req.body);
     const names = (Object.keys(values) as (keyof Input)[]).filter((n) => values[n] !== undefined);
     const { before, row } = await transaction(db, async (client) => {
-      const { rows: [old] } = await client.query(`select video_path from content where id = $1 and kind = 'video' for update`, [id]);
+      const { rows: [old] } = await client.query(`select video_path, awaiting_review as waited from content where id = $1 and kind = 'video' for update`, [id]);
       if (!old) throw gone();
       if (values.videoPath !== old.video_path) await requireFile(values.videoPath);
       const { rows: [updated] } = names.length
@@ -85,6 +85,8 @@ export function adminRoutes(db: Db, sessions: Sessions, storage: VideoStorage, r
           `update content set ${names.map((n, i) => `${COLUMNS[n]} = $${i + 2}`).join(', ')} where id = $1 returning ${CONTENT}`,
           [id, ...names.map((n) => values[n])])
         : await client.query(`select ${CONTENT} from content where id = $1`, [id]);
+      // The database has just taken it off the review list.
+      if (old.waited && updated.visibility === 'public') await client.query('update content set reviewed_by = $2 where id = $1', [id, res.locals.user.id]);
       return { before: old.video_path as string | null, row: updated };
     });
     if (before && before !== row.videoPath) await removeFile(before);

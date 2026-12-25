@@ -9,11 +9,13 @@ import { createServer } from 'node:http';
 import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createPool, type Db } from '../src/db.ts';
+import { createNewsroom } from '../src/newsroom/newsroom.ts';
 import { createRates } from '../src/rates.ts';
 import { applySuperAdmins } from '../src/members.ts';
 import { createYouTubeFeed } from '../src/youtube-feed.ts';
 import { addSamples } from '../src/samples/add.ts';
 import { databaseUrl, PREVIEW, requireLocal, startDatabase, stopDatabase } from './database.ts';
+import { addWaiting, startFakeNewsroom } from './fake-newsroom.ts';
 import { startFakeRates } from './fake-rates.ts';
 import { feedXml, startFakeYouTubeFeed } from './fake-youtube-feed.ts';
 
@@ -80,6 +82,7 @@ async function fill(db: Db) {
       select 'Invented Person ' || n, 'person' || n || '@preview.test', n % 2 = 0, now() - n * interval '7 hours' from generate_series(1, 70) n returning id, "emailVerified")
     insert into account ("accountId", "providerId", "userId", "updatedAt") select id::text, case when "emailVerified" then 'google' else 'credential' end, id, now() from people`);
   await addSamples(db);
+  await addWaiting(db);
   await db.query(`update content set view_count = (random() * 3000)::integer where kind = 'video' and visibility = 'public'`);
   // Sample numbers, so that the counters and the comment screens show something.
   await db.query(
@@ -121,11 +124,18 @@ fakeFeed.handler = (req, res) => {
     feedFails = req.url === '/fail';
     return say(feedFails ? 'The feed now refuses every request.' : 'The feed works again.');
   }
+  if (req.url === '/ai-fail' || req.url === '/ai-work') {
+    stand.fails = req.url === '/ai-fail';
+    return say(stand.fails ? 'The AI now allows no requests.' : 'The AI works again.');
+  }
   if (feedFails) return res.writeHead(503).end();
   res.setHeader('Content-Type', 'text/xml').end(fakeFeed.xml);
 };
 const youtubeFeed = createYouTubeFeed({ ...config, youtubeNewVideos: 'private' }, db, { url: fakeFeed.url });
-const app = await createApp(config, db, { rates, youtubeFeed });
+// Stand-ins for the news outlets and the AI: no request leaves this computer.
+const stand = startFakeNewsroom();
+const newsroom = createNewsroom(config, db, stand.options);
+const app = await createApp(config, db, { rates, youtubeFeed, newsroom });
 // Localhost only: the logins are written down in a file.
 const server = createServer(app);
 await new Promise<void>((resolve, reject) => server.once('error', reject).listen(PORT, 'localhost', resolve));
@@ -134,6 +144,7 @@ const { problem } = await rates.refresh();
 if (problem) console.log(problem);
 rates.start();
 youtubeFeed.start();
+newsroom.start();
 writeFileSync(PID, String(process.pid));
 writeFileSync(NOTES, `READY
 
@@ -164,5 +175,18 @@ Good to know:
 - Google login and YouTube captions are off here.
 - New YouTube videos come from a stand-in, checked as on the real server: at start, every 30 minutes, and 5 minutes after a failure.
   http://localhost:${FEED_PORT}/new offers one more video, /fail makes every request fail, /work ends that. Then press "check now".
+
+Newsroom (outlets and the AI are stand-ins, all texts are invented, and no request leaves this computer):
+- Three article drafts wait for review: a top story that is fine, one with warnings and a fact that was not found in its source, and an
+  explainer. One video waits without a transcript, and the stand-in for YouTube adds another at start.
+- Drafting is switched off at first. "Fetch now" works all the same: it takes about 10 seconds and each round finds one or two new stories.
+  When it is switched on, a round starts within a minute and then every 4 hours. The daily limit is 5; raise it to try more rounds.
+- Time frames: "Example Daily" has one story from 30 hours ago (found with 36 and 72 hours) and one from 60 hours ago (only with 72).
+- Added topics: with one that contains "sport" or "football", "Fetch now" also finds a story about a football club. Without it, never.
+- The outlets: "Example Daily" has a feed, "Example Weekly" only a page with headlines, and "Example Closed" refuses to be read.
+- Addresses to add: https://new.example works, https://robots.example forbids AI readers in its robots.txt, https://empty.example has no stories.
+  Every other address is not found. http:// and private addresses are refused.
+- http://localhost:${FEED_PORT}/ai-fail makes the AI refuse every request and say that it works again in two and a half hours.
+  Press "Fetch now" to see it. /ai-work ends that, and the next round that asks the AI clears the time.
 `);
 console.log(`READY: ${URL_}, logins in test/PREVIEW.md`);

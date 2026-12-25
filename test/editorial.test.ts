@@ -21,7 +21,7 @@ after(async () => {
 
 const article = (over: object = {}) => ({
   kind: 'news', topic: 'markets', title: 'An article', summary: 'In short.', keyPoints: ['One', 'Two'], body: 'Some text.', imageUrl: null,
-  imageAlt: '', imageCredit: '', level: null, writerId: null, videoId: null, termIds: [], figureIds: [], isSample: false, visibility: 'public', ...over });
+  imageAlt: '', imageCredit: '', sources: [{ name: 'Test source', url: null }], level: null, writerId: null, videoId: null, termIds: [], figureIds: [], isSample: false, visibility: 'public', ...over });
 const figure = (over: object = {}) => ({
   name: 'A figure', group: 'currency', unit: 'ETB', decimals: 2, source: 'Test', position: 1, onBoard: true, visible: true, isSample: false, ...over });
 const writer = (over: object = {}) => ({ name: 'W', role: 'R', bio: 'B', photoUrl: null, isSample: false, ...over });
@@ -40,8 +40,8 @@ test('an article goes from draft to public and back, with everything that belong
     title: '  Draft ', visibility: 'private', summary: '', body: '', topic: null, keyPoints: [' a ', '', 'b'], imageUrl: '', videoId: video.id,
     writerId: w.id, termIds: ids(terms), figureIds: ids(figures) }));
   assert.deepEqual(Object.keys(draft).sort(), ['body', 'commentCount', 'createdAt', 'figures', 'id', 'imageAlt', 'imageCredit', 'imageUrl', 'isSample',
-    'keyPoints', 'kind', 'level', 'likeCount', 'publishedAt', 'readingMinutes', 'shareCount', 'summary', 'terms', 'title', 'topic', 'video',
-    'visibility', 'writer', 'youtubeId']);
+    'keyPoints', 'kind', 'level', 'likeCount', 'publishedAt', 'readingMinutes', 'seoDescription', 'seoTitle', 'shareCount', 'sources', 'summary', 'terms', 'title', 'topic', 'updatedAt',
+    'video', 'visibility', 'writer', 'youtubeId']);
   assert.deepEqual([draft.title, draft.keyPoints, draft.imageUrl, draft.publishedAt, draft.writer], ['Draft', ['a', 'b'], null, null, w]);
   assert.deepEqual([ids(draft.terms), ids(draft.figures)], [ids(terms), ids(figures)], 'in the chosen order');
   for (const caller of everyone()) await rejects(get(`articles/${draft.id}`, caller), 'not_found');
@@ -49,7 +49,7 @@ test('an article goes from draft to public and back, with everything that belong
   await rejects(edit(draft.id, { visibility: 'public' }), 'invalid', /^Before this can be public, please add a summary, the text and a topic\.$/);
   const live = await edit(draft.id, { visibility: 'public', summary: 'S', body: 'word '.repeat(401), topic: 'finance' });
   assert.deepEqual([live.readingMinutes, live.youtubeId, live.video.transcript], [3, 'aqz-KE-bpKQ', 'Full transcript']);
-  const { body: _b, keyPoints: _k, imageCredit: _i, video: _v, terms: _t, figures: _f, ...summary } = live;
+  const { body: _b, keyPoints: _k, imageCredit: _i, video: _v, terms: _t, figures: _f, sources: _s, seoTitle: _st, seoDescription: _sd, updatedAt: _u, ...summary } = live;
   assert.deepEqual((await get('articles?topic=finance')).items, [summary]);
   assert.deepEqual(await get(`articles/${live.id}`), live);
   assert.equal((await edit(live.id, { termIds: [] })).terms.length, 0);
@@ -158,7 +158,7 @@ test('nothing private leaks through any public address', async () => {
   const urls: Record<string, string[]> = {
     '/homepage': ['homepage'], '/topics': ['topics'], '/topics/:slug': ['topics/technology'], '/topics/:slug/videos': ['topics/technology/videos'],
     '/articles': ['articles', 'articles?kind=news', 'articles?kind=opinion', 'articles?kind=explainer', 'articles?topic=technology'], '/articles/:id': [`articles/${shown.id}`],
-    '/learn': ['learn'], '/terms': ['terms'], '/figures': ['figures'], '/figures/:id/history': [], '/search': ['search?q=sekrit', 'search?q=article'],
+    '/learn': ['learn'], '/terms': ['terms'], '/figures': ['figures'], '/figures/:id/history': [], '/sitemap': ['sitemap'], '/search': ['search?q=sekrit', 'search?q=article'],
   };
   assert.deepEqual(paths.sort(), Object.keys(urls).sort());
   const private_ = [secret, 'SEKRIT', video.id, hiddenFigure.id, ...ids(drafts)];

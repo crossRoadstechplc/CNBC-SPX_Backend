@@ -21,6 +21,8 @@ export const LIMITS = {
   memberChange: [60, MINUTE],
   ratesRefresh: [5, 5 * MINUTE],
   youtubeCheck: [5, 5 * MINUTE],
+  newsroomRun: [5, 5 * MINUTE],
+  outletSave: [20, 5 * MINUTE],
   youtubePage: [60, 5 * MINUTE],
   youtubeAdmin: [60, MINUTE],
 } satisfies Record<string, [number, number]>;

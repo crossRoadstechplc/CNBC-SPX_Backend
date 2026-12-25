@@ -66,30 +66,43 @@ export async function listArticles(db: Db, everything: boolean, { kind, topic }:
   const time = everything ? 'created_at' : 'published_at';
   const { rows } = await db.query(
     `select ${SUMMARY} from content a
-     where ${everything ? "a.kind <> 'video'" : "a.kind <> 'video' and a.visibility = 'public'"}
+     where ${everything ? "a.kind <> 'video' and not a.awaiting_review" : "a.kind <> 'video' and a.visibility = 'public'"}
        and ($3::text is null or a.kind = $3) and ($4::text is null or a.topic = $4)
        and ($1::timestamptz is null or (a.${time}, a.id) < ($1::timestamptz, $2::uuid))
      order by a.${time} desc, a.id desc limit ${PAGE_LIMIT}`, [...parseCursor(cursor), kind ?? null, topic ?? null]);
   return toPage(rows, everything ? 'createdAt' : 'publishedAt');
 }
 
-/** The whole article, or null. Visitors do not get a private video or hidden figures that are linked to it. */
-export async function readArticle(db: Pick<Db, 'query'>, id: string, everything: boolean) {
-  const { rows: [row] } = await db.query(
-    `select ${SUMMARY}, a.key_points as "keyPoints", a.body, a.image_credit as "imageCredit", a.video_id
-     from content a where a.id = $1 and a.kind <> 'video' and ($2 or a.visibility = 'public')`, [id, everything]);
-  if (!row) return null;
-  const { video_id: videoId, ...article } = row;
-  const video = videoId
-    ? (await db.query(`select ${CONTENT} from content where id = $1 and kind = 'video' and ($2 or visibility = 'public')`, [videoId, everything])).rows[0]
-    : null;
+/** When the text last changed, but never before it appeared: a draft may have been finished long before. */
+const UPDATED = isoTime('greatest(a.updated_at, a.published_at)');
+
+/** Whole articles, in the order of the ids. Visitors do not get a private video or hidden figures that are linked to them. */
+export async function readArticles(db: Pick<Db, 'query'>, ids: string[], everything: boolean) {
+  const { rows } = await db.query(
+    `select ${SUMMARY}, a.key_points as "keyPoints", a.body, a.image_credit as "imageCredit", a.sources, a.seo_title as "seoTitle",
+       a.seo_description as "seoDescription", ${UPDATED} as "updatedAt", a.video_id
+     from content a where a.id = any($1::uuid[]) and a.kind <> 'video' and ($2 or a.visibility = 'public')
+     order by array_position($1::uuid[], a.id)`, [ids, everything]);
+  if (!rows.length) return [];
+  const videoIds = rows.map((r) => r.video_id).filter((v) => v !== null);
+  const videos = videoIds.length
+    ? (await db.query(`select ${CONTENT} from content where id = any($1::uuid[]) and kind = 'video' and ($2 or visibility = 'public')`, [videoIds, everything])).rows
+    : [];
   const { rows: terms } = await db.query(
-    `select t.id, t.term, t.meaning, t.is_sample as "isSample" from article_terms x join terms t on t.id = x.term_id
-     where x.article_id = $1 order by x.position`, [id]);
-  const figures = await readFigures(db, 'f.id in (select figure_id from article_figures where article_id = $1) and ($2 or ' + SHOWN + ')',
-    [id, everything], '(select position from article_figures where article_id = $1 and figure_id = f.id)');
-  return { ...article, video: video ?? null, terms, figures };
+    `select x.article_id, t.id, t.term, t.meaning, t.is_sample as "isSample" from article_terms x join terms t on t.id = x.term_id
+     where x.article_id = any($1::uuid[]) order by x.position`, [ids]);
+  const { rows: links } = await db.query('select article_id, figure_id from article_figures where article_id = any($1::uuid[]) order by position', [ids]);
+  const figures = links.length ? await readFigures(db, `f.id = any($1::uuid[]) and ($2 or ${SHOWN})`, [links.map((l) => l.figure_id), everything]) : [];
+  return rows.map(({ video_id: videoId, ...article }) => ({
+    ...article,
+    video: videos.find((v) => v.id === videoId) ?? null,
+    terms: terms.filter((t) => t.article_id === article.id).map(({ article_id: _, ...term }) => term),
+    figures: links.filter((l) => l.article_id === article.id).flatMap((l) => figures.filter((f) => f.id === l.figure_id)),
+  }));
 }
+
+/** The whole article, or null. */
+export const readArticle = async (db: Pick<Db, 'query'>, id: string, everything: boolean) => (await readArticles(db, [id], everything))[0] ?? null;
 
 /** All three levels, in order, also when one is still empty. */
 export async function readLearnPath(db: Db, topic: string | null = null) {
@@ -182,6 +195,16 @@ export function editorialRoutes(db: Db, sessions: Sessions, limit: ReturnType<ty
       `select id, ${isoTime('as_of')} as "asOf", value from figure_values where figure_id = $1 order by figure_values.as_of desc limit 365`,
       [req.params.id]);
     return rows.reverse();
+  }));
+
+  // Every public page with its own address, for the website's sitemap. The answer is the same for everybody, so it may be kept for a moment.
+  router.get('/sitemap', json(async (_req, res) => {
+    const { rows } = await db.query(
+      `select case when a.kind = 'video' then 'video' else 'article' end as type, a.id, a.title, nullif(a.kind, 'video') as kind,
+         ${isoTime('a.published_at')} as "publishedAt", ${UPDATED} as "updatedAt"
+       from content a where a.visibility = 'public' and not a.is_sample order by a.published_at desc, a.id desc limit 5000`);
+    res.set('Cache-Control', 'public, max-age=300');
+    return rows;
   }));
 
   router.get('/search', limit('search'), json(async (req) => search(db, req.query.q)));

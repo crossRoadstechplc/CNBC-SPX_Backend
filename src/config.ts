@@ -27,6 +27,9 @@ export interface Config {
   superAdminEmails: string[] | null;
   /** Where exchange rates come from. Null: switched off. */
   ratesUrl: string | null;
+  /** For drafting articles from outlets (src/newsroom/). Null: no drafting, whatever the admins' switch says. */
+  geminiApiKey: string | null;
+  aiModel: string;
   s3: { bucket: string; endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
   uploadsDir: string;
 }
@@ -110,6 +113,12 @@ export function loadConfig(env: Env = process.env): Config {
     problems.push((error as Error).message);
   }
 
+  const aiModel = get('AI_MODEL') ?? 'gemini-helium';
+  if (!/^[a-z0-9][a-z0-9.-]{2,80}$/.test(aiModel)) problems.push('AI_MODEL must be the ID of a Gemini model, such as gemini-helium.');
+  const geminiApiKey = get('GEMINI_API_KEY') ?? null;
+  // It is sent as a header, which allows no such characters. The message must not repeat it.
+  if (geminiApiKey && !/^[\x21-\x7e]+$/.test(geminiApiKey)) problems.push('GEMINI_API_KEY contains characters that no key has.');
+
   const s3Names = ['S3_BUCKET', 'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const;
   const s3Values = s3Names.map(get);
   const hasS3 = s3Values.every(Boolean);
@@ -129,6 +138,8 @@ export function loadConfig(env: Env = process.env): Config {
     youtubeNewVideos: youtubeNewVideos as Config['youtubeNewVideos'],
     superAdminEmails,
     ratesUrl,
+    geminiApiKey,
+    aiModel,
     s3: hasS3 ? { bucket: bucket!, endpoint: endpoint!, region: region!, accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! } : null,
     uploadsDir: get('UPLOADS_DIR') ?? 'uploads',
   };

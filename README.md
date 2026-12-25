@@ -121,6 +121,8 @@ Each draft uses about 250 of the 10,000 units that Google gives a project per da
 | `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions are read and whose new videos are added. Default: CNBC Africa - SPX |
 | `YOUTUBE_NEW_VIDEOS` | `private` (default on Render), `public` or `off`; see New videos from YouTube |
 | `SUPERADMIN_EMAILS` | Optional: who manages people and admins; see Superadmins and members |
+| `GEMINI_API_KEY` | Optional: lets an AI draft articles from news outlets; see Newsroom |
+| `AI_MODEL` | Optional: another Gemini model than `gemini-helium` |
 | `RATES_URL` | Optional: another address for exchange rates, or `off` |
 | `APP_URL` | The web app's address. `http://localhost:8081` while testing |
 | `WEB_ORIGINS` | Optional: more web addresses, separated by commas |
@@ -215,6 +217,37 @@ videos it has not seen before. It needs no key and no approval by the channel's 
   now and then. After a failed check the next one comes in 5 minutes instead of 30. A failed check only shows in the app; twenty in a row are logged.
 - When nothing is new, the database is not touched, so Neon can sleep. With several servers, one that did not handle the change of the switch
   may still read the feed until it finds something new, but it adds nothing: the switch is checked again with every video it saves.
+
+## Newsroom: article drafts from news outlets
+
+Every 4 hours the server can read a list of news outlets, let an AI choose stories about business and Ethiopia, and write drafts of them (`src/newsroom/`).
+**It never publishes.** A draft is a private article that waits in `/admin/review` until an admin publishes or rejects it. The database refuses a
+public item that still waits.
+
+- **Settings.** `GEMINI_API_KEY`: a key of Google Gemini from https://aistudio.google.com/apikey. Without it nothing is drafted; outlets and the review work.
+  `AI_MODEL` is optional (default `gemini-helium`). The switch, off at first, and the daily limit (5 drafts, by the day in Addis Ababa; rejected ones
+  count) are in the app. "Fetch now" does one round, also while the switch is off.
+- **What a round looks at.** An automatic one: stories of the past 24 hours that no round has judged yet, only about business and Ethiopia. "Fetch now": the past 24, 36 or
+  72 hours, and also the topics that admins added (at most 10). It looks again at stories that an earlier round did not choose, but never at drafted or
+  rejected ones. Each request shows the AI at most 60, 90 or 120 stories, shared evenly between the outlets. An outlet's feed holds only its newest
+  stories, often 10, so what appeared and left the feed while the server slept is never seen. Stories without a date count from when they were first seen; those
+  that were there when a new outlet was first read are used only when their page shows a date.
+- **Google's free plan.** Google may use what is sent to it on the free plan to improve its products, and allows 20 requests a day for `gemini-helium`: a round takes about 1, and each draft 1 or 2. Only text of public
+  news and titles of our own articles, videos, words and figures are sent, never anything about people who use the app. When Google refuses, the status in the app says so and
+  the stories wait for a later round. It also shows when Google accepts requests again, as far as Google said, and the best time to
+  fetch: midnight in California, when the count starts again (10:00 in Addis Ababa in summer, 11:00 in winter). Another service needs only another implementation of `Ai` in `src/newsroom/ai.ts`.
+- **Outlets.** An admin enters a website, a section or a feed. The server looks for a feed, or else for headlines on the page, and says what went wrong.
+  It follows `robots.txt` (also `Content-Signal: ai-input=no`), names itself `NewsReader/1.0`, waits between requests, and works around no refusal, login or paywall.
+  `robots.txt` is not the whole answer to what an outlet allows. **Addis Fortune, The Reporter and New Business Ethiopia** shut out several AI companies' readers by name (among them Google-Extended and ClaudeBot)
+  and say `ai-train=no, use=reference`, and Addis Standard refuses automatic readers. They start switched off: ask them for permission before switching them on.
+- **What is read is not trusted.** Only https on port 443 and only public addresses, checked at the moment of connecting and again after every redirect. The AI sees
+  the stories as data. Sources and links come from the server's records. Numbers, quotations and long copied passages that
+  do not fit the sources become warnings for the reviewer. The checks help a person; they do not replace one.
+- **Memory.** Addresses of stories stay for good, so nothing is drafted twice. Their texts are deleted after 30 days.
+- **One round at a time**, also with several servers, through a row with an end time in `newsroom`. A restart starts no extra round. On Render's free plan the
+  server sleeps without visits and does nothing then; a round that is due starts when it wakes.
+- **Sources.** News that is not a sample needs at least one source before it can be public. News that was public before this rule can still be edited without one.
+- `GET /api/sitemap` lists every public article and video except samples, for the website's sitemap. It may be cached for 5 minutes.
 
 ## Views
 

@@ -75,6 +75,16 @@ test('missing videos are added as private drafts, oldest first, and only once', 
   assert.equal((await one.getStatus()).added.length, 4);
 });
 
+test('new private videos wait for review, public ones do not', async () => {
+  fake.xml = feedXml(videos(1, 1));
+  await feed().refresh();
+  fake.xml = feedXml(videos(1, 2));
+  await feed('public').refresh();
+  const { rows } = await pool.query('select youtube_id, visibility, awaiting_review, awaiting_since is not null as since from content order by youtube_id');
+  assert.deepEqual(rows, [
+    { youtube_id: id(1), visibility: 'private', awaiting_review: true, since: true }, { youtube_id: id(2), visibility: 'public', awaiting_review: false, since: false }]);
+});
+
 test('nothing new means no database use', async () => {
   fake.xml = feedXml(videos(1, 15));
   const one = feed();
@@ -427,7 +437,7 @@ test('006 on a database in use: existing videos count as seen, and the switch is
       insert into content (title, source, youtube_id) values ('A', 'youtube', '${id(1)}'), ('A again', 'youtube', '${id(1)}'), ('B', 'youtube', '${id(2)}');
       insert into content (title, source, video_path) values ('Upload', 'upload', 'a.mp4');
       insert into content (kind, title) values ('news', 'Story')`);
-    assert.deepEqual(await migrate(own.url), ['006_youtube_feed.sql', '007_members.sql', '008_views.sql']);
+    assert.deepEqual(await migrate(own.url), ['006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql']);
     assert.deepEqual((await own.pool.query('select youtube_id from youtube_seen order by 1')).rows.map((r) => r.youtube_id), [id(1), id(2)]);
     fake.xml = feedXml(videos(1, 3));
     const one = createYouTubeFeed({ youtubeChannelId: CHANNEL, youtubeNewVideos: 'private' }, own.pool, { url: fake.url });

@@ -35,7 +35,7 @@ const save = (over: object) => admin.call('PUT', '/api/admin/homepage/draft', { 
 const publish = () => admin.call('POST', '/api/admin/homepage/publish');
 const post = (path: string, input: object) => admin.call('POST', `/api/admin/${path}`, input);
 const article = (over: object = {}) => ({
-  kind: 'news', topic: 'markets', title: 'An article', summary: 'In short.', keyPoints: [], body: 'Text.', imageUrl: null, imageAlt: '', imageCredit: '',
+  kind: 'news', topic: 'markets', title: 'An article', summary: 'In short.', keyPoints: [], body: 'Text.', imageUrl: null, imageAlt: '', imageCredit: '', sources: [{ name: 'Test source', url: null }],
   level: null, writerId: null, videoId: null, termIds: [], figureIds: [], isSample: false, visibility: 'public', ...over });
 const ids = (items: { id: string }[]) => items.map((i) => i.id);
 const clear = () => server.db.query('delete from content; delete from figures where feed is null; delete from terms; delete from writers');

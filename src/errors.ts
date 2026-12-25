@@ -28,6 +28,7 @@ const CONSTRAINTS: Record<string, string> = {
   content_youtube_id_check: 'That is not a valid YouTube video.',
   content_video_path_key: 'That video is already used by another item.',
   content_public_complete: 'Public content needs a title, a synopsis and a transcript.',
+  news_outlets_url_key: 'That outlet is already in the list.',
   terms_once: 'That word is already in the list.',
 };
 

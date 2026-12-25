@@ -11,6 +11,9 @@ import { ApiError, toApiError } from './errors.ts';
 import { originGuard } from './http.ts';
 import { createLimits, type LimitName } from './limits.ts';
 import { memberRoutes } from './members.ts';
+import { createNewsroom, type Newsroom } from './newsroom/newsroom.ts';
+import { reviewRoutes } from './newsroom/review.ts';
+import { newsroomRoutes } from './newsroom/routes.ts';
 import { createRates, ratesAdminRoutes, ratesRoutes, type Rates } from './rates.ts';
 import { createSessions } from './session.ts';
 import { createStorage, typeOf } from './storage.ts';
@@ -27,6 +30,7 @@ export interface AppOptions {
   /** The ones that src/index.ts starts and stops. Otherwise nothing is fetched until an admin asks. */
   rates?: Rates;
   youtubeFeed?: YouTubeFeed;
+  newsroom?: Newsroom;
 }
 
 const HEALTH_CACHE_MS = 15_000;
@@ -40,6 +44,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
 
   const rates = options.rates ?? createRates(config, db);
   const youtubeFeed = options.youtubeFeed ?? createYouTubeFeed(config, db);
+  const newsroom = options.newsroom ?? createNewsroom(config, db);
 
   const app = express();
   app.disable('x-powered-by');
@@ -96,7 +101,8 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   app.use('/api', ratesRoutes(db));
   app.use('/api/admin/youtube', youtube.adminRoutes(youtubeFeedRoutes(youtubeFeed, limit)));
   app.use('/api/admin/members', memberRoutes(db, sessions, limit));
-  app.use('/api/admin', adminRoutes(db, sessions, storage, ratesAdminRoutes(rates, limit), options.maxUploadBytes));
+  app.use('/api/admin', adminRoutes(db, sessions, storage,
+    [ratesAdminRoutes(rates, limit), newsroomRoutes(db, newsroom, limit), reviewRoutes(db)], options.maxUploadBytes));
 
   app.use(() => {
     throw new ApiError('not_found', 'Not found.');
