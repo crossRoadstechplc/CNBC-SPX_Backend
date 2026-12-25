@@ -73,7 +73,7 @@ const HEADS = /\b(buy|sell|purchas|sale|price|rate|last|clos|open|high|low|code|
 const BUYING = /\bbuy|\bpurchas|\bbid\b|መግዣ/i;
 const SELLING = /\bsell|\bsale|\bask\b|\boffer\b|መሸጫ/i;
 /** Not what the item costs today. */
-const NOT_NOW = /average|weighted|\bavg\b|previous|\bprev\b|yesterday|last (week|month|year)|histor|archive|parallel|black|forecast|\bmid\b/i;
+export const NOT_NOW = /average|weighted|\bavg\b|previous|\bprev\b|yesterday|last (week|month|year)|histor|archive|parallel|black|forecast|\bmid\b/i;
 const BEST = /\b(last|latest|clos(?:e|ing)|current|today)/i;
 const PRICE = /\b(price|rate|spot|settle(?:ment)?)\b|ዋጋ/i;
 const NO_PRICE = /change|\bchg|%|percent|\bopen|\bhigh|\blow|volume|\bvol\b|turnover|\bcap|\bshares?\b|trades?\b|deals|\bdate\b|\btime\b|year|\bytd|week|month|number|\bno\b|rank|\bbid\b|\bask\b|quantity|\bqty\b|\bunits?\b|traded|\bsell|\bbuy|\bp\/?e\b|dividend|nominal|\bpar\b/i;

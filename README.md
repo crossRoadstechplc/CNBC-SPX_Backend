@@ -261,12 +261,17 @@ manages outlets and items in `/admin/prices`.
 - **The AI only helps out.** It is asked for items that the page names outside a readable table, at most once for each outlet and round. Its number counts only
   when it stands in the page's text right behind the item's name. It uses the newsroom's key, pause and daily limit, and is not asked before the
   time that Google gave after a refusal. Without a key, tables are read all the same.
+- **Later tries.** Many banks publish after 9:00. While a bank has no price of today for a visible currency, only its page is read again at 11:00, 13:00, 15:00 and 17:00.
+  An outlet of commodities is read again only when it gave nothing at all. Later tries never use the AI, and never replace a price or a message by something worse.
 - **What waits for a person.** The first price of an item from an outlet (again after the page, the code or the unit was changed), and a change of more than 10% (currencies) or
   15% (commodities, shares). Everything else goes live by itself. A rejected number is not offered again until the outlet gives another one.
 - **What is shown.** The first enabled outlet in the order with a price of the last 3 days, or else the newest price there is. A typed price wins until an outlet has
   a newer day. Deleting an outlet also deletes what it said; switching it off keeps that.
 - **Outlets** follow the same rules as those of the newsroom: https only, `robots.txt`, no private addresses. "Ethiopian Stock Market" starts switched off: its terms ask
   for permission first. Commodities have no outlet yet.
+- **Pages with cards.** Besides tables, a page can give each currency a card such as "USD/ETB, Cash, 162.10 / 165.30, Effective date: Dec 25, 2026" (buying / selling), like
+  the bank pages `https://exchange.et/banks/<bank>/today`. Their data is under CC BY 4.0, which asks for the credit, so put it in the outlet's name: "Awash Bank, exchange.et".
+  Use only these pages: `robots.txt` closes the site's API to automatic readers, and its free plan is not for commercial use.
 - **One round at a time**, also with several servers, through a row with an end time in `prices`. Switching automatic reading off ends an automatic round at once.
 - The board of figures and the Ankuaru dollar feed (Exchange rates, above) work as before.
 

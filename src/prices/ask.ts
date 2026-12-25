@@ -55,17 +55,54 @@ ${data(text)}`;
 
 const flat = (text: string) => text.replace(/[\s|]+/g, ' ').trim();
 
+/** Every number right behind a name that can be a price: no percent, change, date, or part of a word. */
+function pricesIn(rest: string, now: string): { value: number; at: number; end: number }[] {
+  const dates = datesIn(rest, now);
+  return [...rest.matchAll(/\d+(?:[.,]\d+)*/g)].flatMap((m) => {
+    const end = m.index + m[0].length;
+    const value = plainNumber(m[0]);
+    const before = rest.slice(Math.max(0, m.index - 2), m.index);
+    if (m.index > REACH || value === null || /^\s?%/.test(rest.slice(end, end + 2)) || /[+\-\u2212\u2013▲▼↑↓.,\p{L}\d]$/u.test(before) || /[+\-\u2212▲▼↑↓]\s$/.test(before)
+      || /^\p{L}/u.test(rest.slice(end, end + 2)) || dates.some((d) => m.index < d.end && end > d.at)) return [];
+    return [{ value, at: m.index, end }];
+  });
+}
+
+/** The page as one text, with the place where each line starts. */
+function flatten(page: Page): { text: string; starts: number[] } {
+  const starts: number[] = [];
+  const parts: string[] = [];
+  let length = 0;
+  for (const line of page.lines) {
+    starts.push(length);
+    const part = `${flat(line.text)} `;
+    parts.push(part);
+    length += part.length;
+  }
+  return { text: parts.join(''), starts };
+}
+
+/**
+ * Whether any answer about this item could pass the check below. It cannot when the page only names it, such as in a menu on a day
+ * without prices, and then the AI need not be asked.
+ */
+export function canAnswer(page: Page, item: Wanted, all: Wanted[], now: string): boolean {
+  const { text } = flatten(page);
+  return mentions(text, item).slice(0, 200).some(({ end }) => {
+    const rest = text.slice(end, end + REACH + 40);
+    const numbers = pricesIn(rest, now);
+    const free = (to: number) => !all.some((other) => other.id !== item.id && mentions(rest.slice(0, to), other).length)
+      && !(item.kind === 'currency' && otherCurrency(rest.slice(0, to).replace(/\bETB\b/g, ' '), item.code));
+    if (item.kind !== 'currency') return numbers.some((n) => n.value > 0 && free(n.end));
+    return numbers.some((buying, i) => numbers.slice(i + 1).some((selling) => !currencyProblem(buying.value, selling.value) && free(selling.end)));
+  });
+}
+
 /** The price, when the page really says it. `all` are the other items too, because a number behind another name is not this one's. */
 export function verify(page: Page, item: Wanted, all: Wanted[], said: PricesAnswer['prices'][number], now: string): Reading | null {
   const quote = flat(said.quote);
   if (!quote || quote.length > 300 || !(said.value > 0)) return null;
-  // The page as one text, with the place where each line starts.
-  const starts: number[] = [];
-  let text = '';
-  for (const line of page.lines) {
-    starts.push(text.length);
-    text += `${flat(line.text)} `;
-  }
+  const { text, starts } = flatten(page);
   const at = text.indexOf(quote);
   if (at < 0 || (at > 0 && /[\p{L}\p{N}.,]/u.test(text[at - 1]!) && /^[\p{L}\p{N}]/u.test(quote))) return null;
 
@@ -73,17 +110,8 @@ export function verify(page: Page, item: Wanted, all: Wanted[], said: PricesAnsw
   if (!named) return null;
   // On to the end of the word that the quote may have cut: "1,8" of "1,877.86" is no number of the page.
   const rest = text.slice(at + named.end, at + quote.length + /^[\d.,]*(\s?%)?/.exec(text.slice(at + quote.length))![0].length);
-  const dates = datesIn(rest, now);
-  const isNumber = (value: number, from: number) => {
-    for (const m of rest.matchAll(/\d+(?:[.,]\d+)*/g)) {
-      if (m.index < from || m.index > REACH) continue;
-      const end = m.index + m[0].length;
-      if (plainNumber(m[0]) !== value || /^\s?%/.test(rest.slice(end)) || /[+\-\u2212\u2013▲▼↑↓.,\p{L}\d]\s?$/u.test(rest.slice(0, m.index).slice(-1))
-        || /[+\-\u2212▲▼↑↓]\s$/.test(rest.slice(0, m.index).slice(-2)) || /^\p{L}/u.test(rest.slice(end)) || dates.some((d) => m.index < d.end && end > d.at)) continue;
-      return { at: m.index, end };
-    }
-    return null;
-  };
+  const numbers = pricesIn(rest, now);
+  const isNumber = (value: number, from: number) => numbers.find((n) => n.value === value && n.at >= from);
   const value = isNumber(said.value, 0);
   if (!value) return null;
   let end = value.end;

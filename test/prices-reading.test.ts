@@ -2,16 +2,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { pageText, verify } from '../src/prices/ask.ts';
-import { findInTables, names, type Wanted } from '../src/prices/find.ts';
+import { canAnswer, pageText, verify } from '../src/prices/ask.ts';
+import { findPrice, hasCards } from '../src/prices/cards.ts';
+import { names, type Wanted } from '../src/prices/find.ts';
 import { datesIn, dayAt, numberIn, plainNumber, readPage } from '../src/prices/page.ts';
-import { goods, oneTable, row, shares, table, threeTables } from './fake-price-pages.ts';
+import { card, cardPage, goods, oneTable, row, shares, table, threeTables } from './fake-price-pages.ts';
 
 const NOW = '2026-12-25';
 const money = (code: string, name = `The ${code}`): Wanted => ({ id: code, kind: 'currency', name, code, unit: 'birr' });
 const share = (code: string, name: string): Wanted => ({ id: code, kind: 'share', name, code, unit: 'birr' });
 const good = (code: string, name: string, unit: string): Wanted => ({ id: code, kind: 'commodity', name, code, unit });
-const find = (html: string, item: Wanted) => findInTables(readPage(html), item, NOW);
+const find = (html: string, item: Wanted) => findPrice(readPage(html), item, NOW);
 const price = (value: number, selling: number | null = null, day = NOW) => ({ price: { value, selling, day } });
 const wrong = (result: ReturnType<typeof find>, words: RegExp) => assert.match(result && 'wrong' in result ? result.wrong : JSON.stringify(result), words);
 const unclear = { unclear: true };
@@ -168,4 +169,56 @@ test('what the AI says counts only when the page says it', () => {
   const long = readPage(`<p>${'Other words. '.repeat(400)}</p>`.repeat(20) + html);
   assert.match(pageText(long, [gold])!, /Gold\n2,650\.40/);
   assert.ok(pageText(long, [gold])!.length < 20_001);
+});
+
+test('cards: a pair with its kind of price, buying / selling, and its own day', () => {
+  const DAY = 'Dec 25, 2026';
+  const usd = money('USD');
+  const cash = card('USD/ETB', 'Cash', '162.1000 / 165.3000', DAY);
+  const bank = card('USD/ETB', 'Bank Transfer', '163.1 / 166.3', 'Dec 24, 2026');
+  assert.deepEqual(find(cardPage(cash, bank), usd), price(162.1, 165.3));
+  assert.deepEqual(find(cardPage(bank, cash), usd), price(162.1, 165.3), 'cash first, wherever it is');
+  assert.deepEqual(find(cardPage(bank, card('EUR/ETB', 'Cash', '188 / 192', DAY)), usd), price(163.1, 166.3, '2026-12-24'));
+  assert.deepEqual(find(cardPage(card('USD/ETB', 'Cash', '- / -', DAY), bank), usd), price(163.1, 166.3, '2026-12-24'), 'no cash price');
+  assert.deepEqual(find('<p>AED/ETB Cash 43.9 / 44.8 Effective date: Dec 25, 2026 Spread: 0.8792 USD/ETB Cash 1,162.1 / 1,165.3 Effective date: 24/12/2026 Spread: 2</p>', usd),
+    price(1162.1, 1165.3, '2026-12-24'), 'all in one line');
+  assert.deepEqual(find(cardPage(cash, cash), usd), price(162.1, 165.3), 'the same card twice');
+
+  const one = (prices: string, day = DAY, pair = 'USD/ETB', type = 'Cash') => find(cardPage(card(pair, type, prices, day), bank), usd);
+  wrong(one('162.1 / 165.3', 'Dec 1, 2026'), /old \(2026-12-01\)/);
+  wrong(one('162.1 / 165.3', 'Dec 27, 2026'), /not come yet/);
+  wrong(one('162.1 / 165.3', '12/11/2026'), /two ways/);
+  wrong(one('162.1 / 165.3', ''), /no effective date/);
+  wrong(one('162.1 / 165.3', 'unknown'), /no effective date/);
+  wrong(one('165.3 / 162.1'), /higher than selling/);
+  wrong(one('162.1 / 1653'), /too far apart/);
+  wrong(one('$162.1 / $165.3'), /not in birr/);
+  for (const prices of ['162.1 / -', '162.1', '+1.2 / 1.3', '1.2% / 1.3%', '162.1 / 165.3 / 170', 'about 162.1 / 165.3x']) wrong(one(prices), /not clear/);
+  wrong(one('162.1 / 165.3', DAY, '100 USD/ETB'), /units/);
+  wrong(one('162.1 / 165.3', DAY, 'USD/ETB', 'Cash per 100'), /not clear/);
+  wrong(find(cardPage(cash, card('USD/ETB', 'Cash', '162.2 / 165.4', DAY)), usd), /twice/);
+  wrong(find(cardPage(cash, card('USD/ETB', 'Cash', '162.1000 / 165.3000', 'Dec 24, 2026')), usd), /twice/);
+
+  const euro = card('EUR/ETB', 'Cash', '188 / 192', DAY);
+  for (const other of [card('ETB/USD', 'Cash', '162.1 / 165.3', DAY), card('USD/EUR', 'Cash', '0.86 / 0.88', DAY), card('EUR/USD', 'Cash', '1.16 / 1.18', DAY), card('USDT/ETB', 'Cash', '162 / 165', DAY),
+    card('USD/ETB', 'Parallel market', '180 / 185', DAY), card('USD/ETB', 'Cash, black market', '180 / 185', DAY), card('USD/ETB', 'Weighted average', '162 / 165', DAY), '']) {
+    assert.equal(find(cardPage(euro, other, euro), usd), null, other);
+  }
+  assert.equal(find(cardPage(cash), { ...usd, kind: 'share' }), null);
+  // A table goes first, and pages that only speak of a pair have no cards.
+  assert.deepEqual(find(table(row('USD', '150', '153')) + cardPage(cash), usd), price(150, 153));
+  const talk = readPage('<p>USD/ETB 162.1 / 165.3 today</p><p>Buyers say that USD/ETB is effective.</p>');
+  assert.deepEqual([hasCards(talk), findPrice(talk, usd, NOW)], [false, null]);
+  assert.equal(hasCards(readPage(cardPage(cash))), true);
+  const start = Date.now();
+  for (const html of [cash.repeat(5000), 'USD/ETB '.repeat(200_000), `USD/ETB ${'1 '.repeat(200_000)}`, `USD/ETB ${'Cash '.repeat(200_000)}`]) find(html, usd);
+  assert.ok(Date.now() - start < 4000, `${Date.now() - start} ms`);
+});
+
+test('the AI is not asked when no answer could count', () => {
+  const [usd, eur, gold] = [money('USD', 'US dollar'), money('EUR', 'Euro'), good('GOLD', 'Gold', '')];
+  const can = (html: string, item: Wanted) => canAnswer(readPage(html), item, [usd, eur, gold], NOW);
+  for (const html of [cardPage(), '<p>USD EUR 162.1 165.3</p>', '<p>USD 162.1</p>', '<p>USD &copy; 2026, 5%</p>', '<p>USD, 24 December 2026, 25 December 2026</p>', '<p>162.1 165.3 USD</p>', '']) assert.equal(can(html, usd), false, html);
+  for (const html of ['<p>USD</p><p>162.1</p><p>165.3</p>', '<p>US dollar: buying 162.1 birr, selling 165.3 birr</p>', `<p>USD</p>${'<p>Menu</p>'.repeat(100)}<p>USD 162.1 165.3</p>`]) assert.equal(can(html, usd), true, html);
+  assert.deepEqual([can('<p>Gold rose by 2% to 2,650</p>', gold), can('<p>Gold rose by 2%</p>', gold)], [true, false]);
 });

@@ -8,7 +8,7 @@ import { today } from '../src/prices/page.ts';
 import { createPrices, type PricesOptions } from '../src/prices/prices.ts';
 import { readMarkets } from '../src/prices/shown.ts';
 import { fakeInternet } from './fake-outlets.ts';
-import { goods, oneTable, shares } from './fake-price-pages.ts';
+import { card, cardPage, goods, oneTable, shares } from './fake-price-pages.ts';
 import { addPrices, startFakePrices } from './fake-price-outlets.ts';
 import { fakePriceAi } from './fake-prices.ts';
 import { Caller, cleanUp, member, ownDatabase, rejects, startServer, type TestServer } from './helpers.ts';
@@ -23,7 +23,7 @@ let server: TestServer;
 let admin: Caller, person: Caller, visitor: Caller;
 const ai = { answer: ((job) => robot.ai.answer(job)) as typeof robot.ai.answer };
 const make = (options: PricesOptions = {}, withAi: typeof ai | null = ai) => createPrices({ production: false }, pool, withAi,
-  { web: { transport: (url, signal) => net.transport(url, signal), pauseMs: 0 }, soonMs: 10, mainTime: '00:00', shareTime: '00:00', ...options });
+  { web: { transport: (url, signal) => net.transport(url, signal), pauseMs: 0 }, soonMs: 10, ...options });
 let prices: ReturnType<typeof make>;
 
 const day = (ago = 0) => today(Date.now() - ago * 86_400_000);
@@ -73,16 +73,22 @@ const run = async (one = prices) => {
   await one.settled();
   return one.getAdmin();
 };
-/** A round that the timer starts. */
-const automatic = async (options: PricesOptions = {}) => {
-  await pool.query(`update prices set automatic = true, last_run_at = null, next_main_at = now() - interval '1 minute', next_share_at = now() + interval '3 days'`);
-  const one = make(options);
+/** A time of today in Addis Ababa. */
+const clock = (hour: number, minute = 0) => Date.parse(`${day()}T00:00:00Z`) + (hour - 3) * 3_600_000 + minute * 60_000;
+const next = async (main: number, share = clock(17)) => { await pool.query('update prices set next_main_at = $1, next_share_at = $2', [new Date(main), new Date(share)]); };
+/** What the timer does when it is this time of the day, until nothing more is due. Returns the time of the next round of the morning kind. */
+const timer = async (hour: number, minute = 0, options: PricesOptions = {}) => {
+  const one = make({ clock: () => clock(hour, minute), ...options });
   one.start();
-  await until(async () => (await pool.query('select 1 from prices where last_run_at is not null and run_id is null')).rowCount === 1);
+  await new Promise((r) => setTimeout(r, 60));
+  await one.settled();
+  await until(async () => (await state()).run_id === null);
   await one.stop();
-  return state();
+  const { next_main_at: due } = await state();
+  return new Date(due.getTime() + 3 * 3_600_000).toISOString().slice(0, 16).replace(day(), 'today').replace(day(-1), 'tomorrow');
 };
-const state = async () => (await pool.query('select *, next_main_at > now() as later, next_main_at > now() + interval \'61 minutes\' as tomorrow from prices')).rows[0];
+const reads = (url: string) => net.calls.filter((c) => c === url).length;
+const state = async () => (await pool.query('select * from prices')).rows[0];
 const values = async () => (await pool.query('select *, day::text as day from price_values order by item_id, origin, price_values.day, status')).rows;
 const brief = async () => (await values()).map((v) => [v.status, v.day, v.value, v.reason]);
 const call = (method: string, path: string, body?: unknown) => admin.call(method, `/api/admin/prices${path}`, body);
@@ -225,8 +231,8 @@ test('the AI is asked once for each outlet, only for what is missing, and its nu
   net.pages.set(TWO, { body: goods(day(), [['Gold', '2,651', 'USD/oz'], ['Silver', '31.30', 'USD/oz']]) });
   const status = await run();
   assert.equal(robot.prompts.length, 1);
-  assert.match(robot.prompts[0]!, /\[0\] Silver \(SILVER\), commodity, in USD per ounce\n\[1\] Wheat/);
-  assert.ok(!/\[\d\] (Gold|Secret)/.test(robot.prompts[0]!));
+  assert.match(robot.prompts[0]!, /\[0\] Silver \(SILVER\), commodity, in USD per ounce\n/);
+  assert.ok(!/\[\d\] (Gold|Wheat|Secret)/.test(robot.prompts[0]!), 'only what has a possible price behind its name');
   assert.deepEqual(status.items.map((i) => [i.code, ...i.held.map((h) => h.value)]).sort(), [['GOLD', 2650, 2651], ['SECRET'], ['SILVER', 31.2, 31.3], ['WHEAT']]);
 
   robot.say = async () => { throw new AiBadAnswer('The AI sent something that cannot be read.'); };
@@ -238,6 +244,20 @@ test('the AI is asked once for each outlet, only for what is missing, and its nu
   const none = make({}, null);
   const last = await run(none);
   assert.deepEqual([last.aiAvailable, last.problem], [false, null]);
+});
+
+test('a page with cards needs no AI, also for what is wrong or missing on it', async () => {
+  await addSource();
+  for (const [position, code] of ['USD', 'EUR', 'KES'].entries()) await addItem(code, { position });
+  net.pages.set(ONE, { body: cardPage(card('USD/ETB', 'Cash', '162.1 / 165.3', day()), card('EUR/ETB', 'Cash', '192 / 188', day())) });
+  const status = await run();
+  assert.equal(robot.prompts.length, 0);
+  assert.deepEqual(status.items.map((i) => [i.code, i.held[0]?.value ?? null, i.problem]), [
+    ['USD', 162.1, null], ['EUR', null, 'One: buying (192) is higher than selling (188).'], ['KES', null, 'Not found in any outlet.']]);
+  // Without cards the AI is asked as before.
+  net.pages.set(ONE, { body: '<p>KES 1.2 1.3</p>' });
+  await run();
+  assert.equal(robot.prompts.length, 1);
 });
 
 test('after the AI has refused, it is not asked before its time, not by the newsroom\'s own note either', async () => {
@@ -266,35 +286,146 @@ test('by itself once a day, and again after an hour when nothing could be read',
   await addSource(TWO, { kind: 'share' });
   await addLive(item, source, 160, 1, 163);
   bank([161, 164]);
-  assert.equal((await automatic()).tomorrow, true);
-  assert.equal((await shown()).price.value, 161);
-  assert.ok(!net.calls.includes(TWO), 'shares have their own time');
+  await next(clock(9));
+  assert.equal(await timer(8, 59), 'todayT09:00');
+  assert.equal(reads(ONE), 0);
+  assert.equal(await timer(9, 1), 'tomorrowT09:00');
+  assert.equal(await timer(9, 30), 'tomorrowT09:00');
+  assert.deepEqual([(await shown()).price.value, reads(ONE), reads(TWO)], [161, 1, 0], 'shares have their own time');
+  await timer(17, 1);
+  assert.deepEqual([reads(ONE), reads(TWO)], [1, 1]);
 
+  await next(clock(9), clock(41));
   net.pages.set(ONE, { status: 503 });
-  const after = await automatic();
-  assert.deepEqual([after.later, after.tomorrow], [true, false]);
-
-  // Not before the hour of the day, not when it is off, and not twice.
-  const calls = net.calls.length;
-  await pool.query(`update prices set next_main_at = now() - interval '1 day', next_share_at = now() - interval '1 day'`);
-  const early = make({ mainTime: '23:59:59', shareTime: '23:59:59' });
-  early.start();
-  const off = make();
-  await off.set(false);
-  off.start();
-  await new Promise((r) => setTimeout(r, 200));
-  await Promise.all([early.stop(), off.stop()]);
-  assert.equal(net.calls.length, calls);
-
-  bank([162, 165]);
+  assert.equal(await timer(9, 10), 'todayT10:10');
+  // A time from yesterday starts nothing in the night, and nothing starts while it is off.
   net.calls.length = 0;
-  await pool.query(`update prices set automatic = true, next_main_at = now() - interval '1 minute', next_share_at = now() + interval '1 day', last_run_at = null`);
-  const both = [make(), make()];
-  for (const one of both) one.start();
-  await until(async () => (await state()).tomorrow);
-  await new Promise((r) => setTimeout(r, 100));
-  for (const one of both) await one.stop();
-  assert.equal(net.calls.filter((c) => c === ONE).length, 1);
+  await next(clock(-13), clock(-7));
+  await timer(3);
+  await prices.set(false);
+  await timer(12);
+  assert.equal(net.calls.length, 0);
+
+  await prices.set(true);
+  bank([162, 165]);
+  await next(clock(9), clock(41));
+  assert.deepEqual(await Promise.all([timer(9, 5), timer(9, 5)]), ['tomorrowT09:00', 'tomorrowT09:00']);
+  assert.equal(reads(ONE), 1);
+});
+
+const EMPTY = { body: cardPage() };
+const cards = (...rates: [string, string][]) => ({ body: cardPage(...rates.map(([code, prices]) => card(`${code}/ETB`, 'Cash', prices, day()))) });
+
+test('a bank that publishes later is tried again, alone and without the AI', async () => {
+  const [one, two, item] = [await addSource(), await addSource(TWO), await addItem()];
+  for (const source of [one, two]) await addLive(item, source, 160, 1, 163);
+  net.pages.set(ONE, EMPTY);
+  bank([161, 164], day(), TWO);
+  await next(clock(9));
+  assert.equal(await timer(9, 1), 'todayT11:00');
+  assert.equal(robot.prompts.length, 0, 'a menu that only names currencies is not sent to the AI');
+  const morning = await prices.getAdmin();
+  assert.equal(morning.sources[0]!.problem, 'None of the items were found on this page.');
+  // Not there yet, and a page that fails says nothing worse than the morning did.
+  net.pages.set(ONE, { status: 500 });
+  bank([190, 194], day(), TWO);
+  assert.equal(await timer(11), 'todayT13:00');
+  let status = await prices.getAdmin();
+  assert.deepEqual([status.sources.map((s) => s.problem), status.items[0]!.problem, status.problem], [morning.sources.map((s) => s.problem), null, null]);
+  net.pages.set(ONE, cards(['USD', '162 / 165']));
+  assert.equal(await timer(13, 20), 'tomorrowT09:00', 'here at the second try');
+  status = await prices.getAdmin();
+  assert.deepEqual([status.items[0]!.current!.sourceName, status.items[0]!.current!.value, status.sources[0]!.problem], ['One', 162, null]);
+  assert.deepEqual([reads(ONE), reads(TWO)], [3, 1]);
+  assert.equal(await timer(15), 'tomorrowT09:00');
+  assert.equal(reads(ONE), 3);
+
+  // Text that only the AI could read is left for the next morning.
+  net.pages.set(ONE, { body: '<p>USD 163 166</p>' });
+  await pool.query('delete from price_values where day = $1', [day()]);
+  await next(clock(11));
+  assert.equal(await timer(11), 'todayT13:00');
+  assert.equal(robot.prompts.length, 0);
+});
+
+test('what a bank never has costs a few reads a day, until 17:00', async () => {
+  await addSource();
+  for (const [position, code] of ['USD', 'KES'].entries()) await addItem(code, { position });
+  net.pages.set(ONE, cards(['USD', '162 / 165']));
+  await next(clock(9));
+  const times: string[] = [];
+  for (let minutes = 8 * 60; minutes < 24 * 60; minutes += 20) {
+    // Each time is a server of its own, as after a restart.
+    times.push(await timer(Math.floor(minutes / 60), minutes % 60));
+  }
+  assert.deepEqual([...new Set(times)], ['todayT09:00', 'todayT11:00', 'todayT13:00', 'todayT15:00', 'todayT17:00', 'tomorrowT09:00']);
+  assert.equal(reads(ONE), 5);
+  const status = await prices.getAdmin();
+  assert.deepEqual(status.items.map((i) => [i.held.length, i.problem]), [[1, null], [0, 'Not found in any outlet.']]);
+  // A hidden one is not worth it.
+  await pool.query(`update price_items set visible = false where code = 'KES'`);
+  await next(clock(9));
+  assert.equal(await timer(9), 'tomorrowT09:00');
+  // The server slept through the last try, or through the day.
+  await pool.query(`update price_items set visible = true`);
+  net.calls.length = 0;
+  await next(clock(17));
+  assert.equal(await timer(17, 6), 'tomorrowT09:00');
+  assert.equal(reads(ONE), 0);
+  await next(clock(13));
+  assert.equal(await timer(16, 30), 'tomorrowT09:00');
+  assert.equal(reads(ONE), 1);
+  await next(clock(13 - 24));
+  assert.equal(await timer(9, 10), 'todayT11:00', 'the usual round of the next morning');
+});
+
+test('a later try: switched off, by hand in between, one that died, and what waits already', async () => {
+  const [source, item] = [await addSource(), await addItem()];
+  await addLive(item, source, 160, 1, 163);
+  net.pages.set(ONE, EMPTY);
+  await next(clock(9));
+  await timer(9);
+  await prices.set(false);
+  assert.equal(await timer(11), 'todayT11:00');
+  assert.equal(reads(ONE), 1);
+  await prices.set(true);
+  // Its server goes away in the middle: the time of the one after it is set already.
+  net.pages.set(ONE, { hang: true });
+  const dying = make({ clock: () => clock(11, 1) });
+  dying.start();
+  await until(() => reads(ONE) === 2);
+  await dying.stop();
+  await dying.settled();
+  assert.deepEqual([(await state()).run_id, (await state()).next_main_at.getTime()], [null, clock(13)]);
+
+  // By hand, with a jump that waits. The later try finds nothing late any more, and reads nothing.
+  bank([200, 204]);
+  const [held] = (await run()).items[0]!.held;
+  assert.equal((await state()).next_main_at.getTime(), clock(13));
+  net.calls.length = 0;
+  assert.equal(await timer(13), 'tomorrowT09:00');
+  assert.equal(reads(ONE), 0);
+  // Another currency is late, and the page now shows yesterday again: the price that waits stays.
+  await addItem('EUR');
+  bank([161, 164], day(1));
+  await next(clock(13));
+  await timer(13);
+  assert.equal(reads(ONE), 1);
+  await run();
+  assert.deepEqual((await prices.getAdmin()).items.find((i) => i.id === item)!.held.map((h) => h.id), [held!.id]);
+});
+
+test('an outlet of commodities is only tried again when it gave nothing at all', async () => {
+  await addSource(ONE, { kind: 'commodity' });
+  await addSource(TWO, { kind: 'commodity' });
+  for (const [position, code] of ['GOLD', 'SILVER'].entries()) await addItem(code, { kind: 'commodity', name: code, position });
+  net.pages.set(ONE, { body: goods(day(5), [['Gold', '2,650', '']]) });
+  net.pages.set(TWO, { status: 500 });
+  await next(clock(9));
+  assert.equal(await timer(9), 'todayT11:00');
+  net.pages.set(TWO, { body: goods(day(3), [['Gold', '2,651', '']]) });
+  assert.equal(await timer(11), 'tomorrowT09:00');
+  assert.deepEqual([reads(ONE), reads(TWO)], [1, 2]);
 });
 
 test('two servers do not read at the same time, and a round that died frees its place', async () => {
@@ -387,8 +518,9 @@ test('changes during a round', async () => {
       }
       return transport(url, signal);
     };
-    const switching = make();
-    await pool.query(`update prices set automatic = true, next_main_at = now() - interval '1 minute'`);
+    const switching = make({ clock: () => clock(10) });
+    await prices.set(true);
+    await next(clock(9));
     switching.start();
     await until(async () => asked && (await state()).run_id === null);
     await switching.stop();

@@ -31,3 +31,10 @@ export const shares = (day: string, list: [code: string, name: string, price: st
 
 export const goods = (day: string, list: [name: string, price: string, unit: string][]) => `<p>Updated ${longDay(day)}</p>
 <table><tr><th>Commodity</th><th>Price</th><th>Unit</th><th>Change</th></tr>${list.map(([name, price, unit]) => row(name, price, unit, '+1.2%')).join('')}</table>`;
+
+/** No table: a card for each currency and kind of price, below a menu that names currencies too. */
+export const card = (pair: string, type: string, prices: string, effective: string, captured = '2026-12-25') => `<div class="card"><div><h2><a href="/x"><span>${pair}</span></a>
+<div class="badge"><span>${type}</span></div><span>${prices.replace(' / ', '<!-- --> / <!-- -->')}</span></h2></div><div><p><span>Effective date:</span> <!-- -->${effective}</p>
+<p><span>Captured at:</span> ${longDay(captured)}, 10:01 <span>EAT</span></p><p><span>Spread:</span> 0.8792</p></div></div>`;
+export const cardPage = (...cards: string[]) => `<nav><a>Parallel Market</a><a>Best USD to ETB Rate</a><a>KES</a></nav><h1>Example Bank Exchange Rate Dec 25, 2026 (Today)</h1>
+<p>&copy; 2026 Example</p><nav><div>Parallel</div><div>More</div></nav>${cards.join('')}<footer>Parallel Market, 1 May 2020</footer>`;
