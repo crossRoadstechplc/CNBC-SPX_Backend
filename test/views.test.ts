@@ -132,7 +132,7 @@ test('008 on a database in use: every number starts at zero', async () => {
     }
     await old.pool.query(`insert into content (title, synopsis, transcript, source, youtube_id, visibility, like_count) values ('A', 's', 't', 'youtube', 'aqz-KE-bpKQ', 'public', 3)`);
     const { rows: [before] } = await old.pool.query('select * from content');
-    assert.deepEqual(await migrate(old.url), ['008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
+    assert.deepEqual(await migrate(old.url), ['008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
     assert.deepEqual((await old.pool.query('select * from content')).rows, [{ ...(await old.pool.query('select * from content')).rows[0], ...before, view_count: 0 }]);
   } finally {
     await old.pool.end();

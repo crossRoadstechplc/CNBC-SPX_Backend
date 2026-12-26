@@ -11,6 +11,10 @@ import { fakePriceAi } from './fake-prices.ts';
 
 const BANK_ONE = 'https://bank-one.example/rates';
 const BANK_TWO = 'https://bank-two.example/rates';
+const BANK_FOUR = 'https://bank-four.example/rates';
+const BANK_FIVE = 'https://bank-five.example/rates';
+/** What Bank Four does not trade in. */
+const NOT_AT_FOUR = ['AED', 'CNY', 'SAR', 'JPY'];
 const MARKET = 'https://market.example/list';
 const GOODS = 'https://goods.example/list';
 const CURRENCIES: Record<string, number> = { USD: 160, EUR: 187, GBP: 213, AED: 44, CNY: 23, SAR: 43, CHF: 200, CAD: 114, JPY: 1.05 };
@@ -36,6 +40,7 @@ export function startFakePrices() {
   const list = () => `${goods(today(), Object.values(COMMODITIES).map(([name, value, unit], i) => [name, move(value, i).toFixed(2), unit]))}<h2>Grain</h2><div>Wheat</div><div>${move(212, 5).toFixed(2)} USD per tonne</div>`;
   const pages: Record<string, () => string> = {
     [BANK_ONE]: () => oneTable(today(), bank(1)), [BANK_TWO]: () => threeTables(today(), bank(1.01), bank(1.012, ['JPY'])), 'https://bank-three.example/rates': () => oneTable(today(), bank(0.99)),
+    [BANK_FOUR]: () => oneTable(today(), bank(0.995, NOT_AT_FOUR)), [BANK_FIVE]: () => oneTable(today(), bank(1.005)),
     [MARKET]: market, 'https://market-two.example/list': market, [GOODS]: list, 'https://goods-two.example/list': list };
   stand.options = {
     web: {
@@ -63,10 +68,12 @@ export function startFakePrices() {
 export async function addPrices(db: Db) {
   await db.query('delete from price_sources');
   await db.query(
-    `insert into price_sources (kind, name, url, enabled, position, last_checked_at, last_success_at, page_since) values
-       ('currency', 'Practice Bank One', '${BANK_ONE}', true, 1, now(), now(), now() - interval '30 days'), ('currency', 'Practice Bank Two', '${BANK_TWO}', true, 2, now(), now(), now() - interval '30 days'),
-       ('currency', 'Practice Bank Closed', 'https://bank-closed.example/', true, 3, null, null, now()),
-       ('commodity', 'Practice Goods', '${GOODS}', true, 1, now(), now(), now() - interval '30 days'), ('share', 'Practice Exchange', '${MARKET}', true, 1, now(), now(), now() - interval '30 days')`);
+    `insert into price_sources (kind, name, short_name, on_home, url, enabled, position, last_checked_at, last_success_at, page_since) values
+       ('currency', 'Practice Bank One', 'Bank One', true, '${BANK_ONE}', true, 1, now(), now(), now() - interval '30 days'), ('currency', 'Practice Bank Two', 'Bank Two', true, '${BANK_TWO}', true, 2, now(), now(), now() - interval '30 days'),
+       ('currency', 'Practice Bank Closed', 'Closed', false, 'https://bank-closed.example/', true, 3, null, null, now()),
+       ('currency', 'Practice Bank Four', 'Bank Four', true, '${BANK_FOUR}', true, 4, now(), now(), now() - interval '30 days'), ('currency', 'Practice Bank Five', 'Bank Five', false, '${BANK_FIVE}', true, 5, now(), now(), now() - interval '30 days'),
+       ('currency', 'Practice Bank Six', 'Bank Six', true, null, true, 6, null, null, now() - interval '30 days'),
+       ('commodity', 'Practice Goods', '', false, '${GOODS}', true, 1, now(), now(), now() - interval '30 days'), ('share', 'Practice Exchange', '', false, '${MARKET}', true, 1, now(), now(), now() - interval '30 days')`);
   await db.query(`update price_items set meaning_since = now() - interval '30 days'`);
   // Tomorrow, so that nobody is surprised by numbers that change while they look.
   await db.query(`update prices set last_run_at = now(), next_main_at = now() + interval '1 day', next_share_at = now() + interval '1 day'`);
@@ -82,6 +89,8 @@ export async function addPrices(db: Db) {
       // The franc's first price at the first bank waits, and the euro there has jumped today.
       if (code !== 'CHF' && !(code === 'EUR' && ago === 0)) await add(BANK_ONE, code, one, one * 1.02, ago);
       if (ago < 10) await add(BANK_TWO, code, two, two * 1.02, ago);
+      if (ago < 5 && !NOT_AT_FOUR.includes(code)) await add(BANK_FOUR, code, two * 0.99, two * 1.01, ago);
+      if (ago < 5) await add(BANK_FIVE, code, two * 1.005, two * 1.025, ago);
     }
     if (ago === 0) continue;
     for (const [i, [code, [, value]]] of Object.entries(SHARES).entries()) await add(MARKET, code, at(value, i), null, ago);
@@ -93,8 +102,16 @@ export async function addPrices(db: Db) {
   await add(BANK_ONE, 'EUR', 220.66, 225.0732, 0, 'held', 'jump', euro!.value);
   await add(BANK_ONE, 'CHF', 200, 204, 0, 'held', 'first');
   await db.query(
-    `insert into price_values (item_id, typed_name, value, day, as_of, status) select id, 'Typed for the preview', 2650.4 + n, $1::date - n, ($1::date - n)::timestamp at time zone 'UTC', 'live'
+    `insert into price_values (item_id, by_hand, typed_name, value, day, as_of, status) select id, true, 'Typed for the preview', 2650.4 + n, $1::date - n, ($1::date - n)::timestamp at time zone 'UTC', 'live'
      from price_items, generate_series(0, 1) as n where code = 'GOLD'`, [today()]);
+  // By hand: the only price of a bank without a page, and one in a bank that is also read, in place of what was read today.
+  for (const [bank, code, value, selling] of [['Practice Bank Six', 'GBP', 214.5, 218.8], ['Practice Bank Two', 'EUR', 190.2, 194]] as const) {
+    await db.query(
+      `insert into price_values (item_id, source_id, by_hand, value, selling, day, as_of, status) select i.id, s.id, true, $3, $4, $5::date, $5::date::timestamp at time zone 'UTC', 'live'
+       from price_items i, price_sources s where i.code = $2 and s.name = $1
+       on conflict (item_id, origin, day) where status = 'live' do update set by_hand = true, read_at = price_values.saved_at, value = excluded.value, selling = excluded.selling`,
+      [bank, code, value, selling, today()]);
+  }
   await db.query(`update price_items set problem = 'Not found in any outlet.' where code in ('KES', 'SIDAX', 'GOLD')`);
   await db.query(`update price_sources set last_checked_at = now(), problem = 'The page was not found.' where name = 'Practice Bank Closed'`);
 }

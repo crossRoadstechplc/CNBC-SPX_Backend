@@ -16,7 +16,8 @@ export const LIMITS = {
   shareLoggedOut: [10, MINUTE],
   view: [120, MINUTE],
   report: [30, MINUTE],
-  search: [90, MINUTE],
+  // The website searches while somebody types.
+  search: [300, MINUTE],
   members: [120, MINUTE],
   memberChange: [60, MINUTE],
   ratesRefresh: [5, 5 * MINUTE],

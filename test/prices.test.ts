@@ -65,7 +65,7 @@ const addItem = async (code = 'USD', over: object = {}) => {
 };
 /** A price from some days ago that an admin has seen. */
 const addLive = (item: string, source: string | null, value: number, ago = 1, selling: number | null = null) => pool.query(
-  `insert into price_values (item_id, source_id, typed_name, value, selling, day, as_of, status, saved_at) values ($1, $2, $3, $4, $5, $6, $6::date::timestamp at time zone 'UTC', 'live', now() - $7 * interval '1 day')`,
+  `insert into price_values (item_id, source_id, typed_name, value, selling, day, as_of, status, saved_at, by_hand) values ($1, $2, $3, $4, $5, $6, $6::date::timestamp at time zone 'UTC', 'live', now() - $7 * interval '1 day', $2::uuid is null)`,
   [item, source, source ? null : 'By hand', value, selling, day(ago), ago]);
 const bank = (usd: [number, number], over = day(), url = ONE) => net.pages.set(url, { body: oneTable(over, [['USD', ...usd]]) });
 const run = async (one = prices) => {
@@ -191,7 +191,7 @@ test('what is not found keeps its last price and its date', async () => {
 });
 
 test('which outlet is shown', async () => {
-  const [one, two, item] = [await addSource(), await addSource(TWO), await addItem()];
+  const [one, two, item] = [await addSource(ONE, { kind: 'share' }), await addSource(TWO, { kind: 'share' }), await addItem('USD', { kind: 'share' })];
   const main = async () => {
     const { price, others } = await shown();
     return [price.value, ...others.map((o: any) => o.value)];
@@ -199,9 +199,9 @@ test('which outlet is shown', async () => {
   await addLive(item, one, 100, 3);
   await addLive(item, two, 200, 0);
   assert.deepEqual(await main(), [100, 200], 'the first in the order, up to three days old');
-  await call('PUT', '/sources/order', { kind: 'currency', ids: [two, one] });
+  await call('PUT', '/sources/order', { kind: 'share', ids: [two, one] });
   assert.deepEqual(await main(), [200, 100]);
-  await call('PUT', '/sources/order', { kind: 'currency', ids: [one, two] });
+  await call('PUT', '/sources/order', { kind: 'share', ids: [one, two] });
   await pool.query(`update price_values set day = day - 1 where value = 100`);
   assert.deepEqual(await main(), [200], 'four days are too old');
   await pool.query(`update price_values set day = day - 10 where value = 200`);
@@ -212,10 +212,10 @@ test('which outlet is shown', async () => {
   await addLive(item, two, 200, 1);
   assert.deepEqual(await main(), [200], 'an outlet that is off comes last');
 
-  // Typed by an admin: wins on the same day, and until an outlet has a newer one.
-  await call('POST', `/items/${item}/value`, { value: 210, selling: 214, asOf: at(1), sourceName: ' Central bank ' });
+  // Typed by an admin, for shares and commodities: wins on the same day, and until an outlet has a newer one.
+  await call('POST', `/items/${item}/value`, { value: 210, asOf: at(1), sourceName: ' Central bank ' });
   const { price, others } = await shown();
-  assert.deepEqual([price, others[0].value], [{ sourceId: null, sourceName: 'Central bank', sourceUrl: null, value: 210, selling: 214, changePercent: null, asOf: `${day(1)}T00:00:00.000000Z` }, 200]);
+  assert.deepEqual([price, others[0].value], [{ sourceId: null, sourceName: 'Central bank', sourceUrl: null, value: 210, selling: null, changePercent: null, asOf: `${day(1)}T00:00:00.000000Z` }, 200]);
   assert.deepEqual((await visitor.call('GET', `/api/prices/${item}/history`)).map((v: any) => v.value), [210]);
   await call('POST', `/items/${item}/value`, { value: 211, asOf: at(1), sourceName: 'Central bank', sourceUrl: 'https://bank.example/x' });
   assert.deepEqual([(await shown()).price.value, (await shown()).price.sourceUrl, (await values()).length], [211, 'https://bank.example/x', 3]);
@@ -598,7 +598,7 @@ test('only for admins, and everything is checked', async () => {
   }
   const list = (await call('GET', '')).sources;
   assert.deepEqual(list.map((s: any) => [s.kind, s.name, s.position]), [['commodity', 'Exchange', 1], ['share', 'Exchange', 1], ['share', 'Second', 2]]);
-  assert.deepEqual(Object.keys(list[0]).sort(), ['enabled', 'id', 'kind', 'lastCheckedAt', 'lastSuccessAt', 'name', 'position', 'problem', 'url']);
+  assert.deepEqual(Object.keys(list[0]).sort(), ['enabled', 'id', 'kind', 'lastCheckedAt', 'lastSuccessAt', 'name', 'onHome', 'position', 'problem', 'shortName', 'url']);
   await rejects(call('PUT', `/sources/${list[1].id}`, { ...source, kind: 'currency' }), 'invalid', /kind of an outlet/);
   await rejects(call('PUT', `/sources/${missing}`, source), 'not_found');
   for (const ids of [[], [list[1].id], [list[1].id, list[0].id], [list[1].id, list[1].id], [list[1].id, list[2].id, missing], ['x']]) await rejects(call('PUT', '/sources/order', { kind: 'share', ids }), 'invalid');
@@ -647,6 +647,251 @@ test('only for admins, and everything is checked', async () => {
   assert.throws(() => createPrices({ production: true }, pool, null, { web: {} }), /Stand-ins/);
 });
 
+test('banks for the homepage: choosing them', async () => {
+  const bankInput = { kind: 'currency', name: 'The First Bank', url: 'https://first.example/', enabled: true };
+  const mine = async () => (await call('GET', '')).sources.map((s: any) => [s.name, s.onHome, s.shortName]);
+  // As the website from before sends it.
+  await call('POST', '/sources', bankInput);
+  assert.deepEqual(await mine(), [['The First Bank', false, '']]);
+  const { id } = (await call('GET', '')).sources[0];
+  await call('PUT', `/sources/${id}`, { ...bankInput, onHome: true, shortName: '  First ' });
+  await call('PUT', `/sources/${id}`, { ...bankInput, name: 'Renamed' });
+  assert.deepEqual(await mine(), [['Renamed', true, 'First']], 'left out is unchanged');
+  await call('PUT', `/sources/${id}`, { ...bankInput, onHome: false });
+  assert.deepEqual(await mine(), [['The First Bank', false, 'First']]);
+  await call('PUT', `/sources/${id}`, { ...bankInput, shortName: '' });
+  assert.deepEqual(await mine(), [['The First Bank', false, '']]);
+  // No limit on how many.
+  for (let i = 0; i < 8; i++) await call('POST', '/sources', { ...bankInput, name: `B${i}`, url: `https://b${i}.example/`, onHome: true, shortName: 'S'.repeat(40) });
+  assert.equal((await mine()).filter((s: any) => s[1] && s[2].length === 40).length, 8);
+  for (const over of [{ onHome: 1 }, { onHome: null }, { shortName: 'S'.repeat(41) }, { shortName: 5 }]) await rejects(call('PUT', `/sources/${id}`, { ...bankInput, ...over }), 'invalid');
+  for (const kind of ['share', 'commodity']) {
+    await rejects(call('POST', '/sources', { ...bankInput, kind, onHome: true }), 'invalid', /Only outlets of currencies/);
+    await call('POST', '/sources', { ...bankInput, kind, onHome: false, shortName: 'S' });
+  }
+  const other = (await call('GET', '')).sources.at(-1);
+  await rejects(call('PUT', `/sources/${other.id}`, { ...bankInput, kind: 'share', onHome: true }), 'invalid', /Only outlets of currencies/);
+});
+
+test('banks for the homepage: what visitors get', async () => {
+  const group = async () => (await visitor.call('GET', '/api/homepage')).markets.find((m: any) => m.kind === 'currency');
+  const tabs = async () => (await group()).outlets.map((o: any) => [o.name, ...o.prices.map((p: any) => [codes[p.itemId], p.value, p.selling])]);
+  const [two, one] = [await addSource(TWO, { position: 2 }), await addSource(ONE, { position: 1 })];
+  const three = await addSource('https://three.example/', { name: 'Three', position: 3 });
+  const [usd, eur, gbp, kes] = [await addItem('USD', { position: 1 }), await addItem('EUR', { position: 2 }), await addItem('GBP', { position: 3 }), await addItem('KES', { position: 4, onHome: false })];
+  const codes: Record<string, string> = { [usd]: 'USD', [eur]: 'EUR', [gbp]: 'GBP', [kes]: 'KES' };
+  await addLive(eur, one, 180, 0, 184);
+  await addLive(usd, one, 160, 1, 163);
+  await addLive(usd, one, 150, 2, 153);
+  await addLive(usd, two, 161, 3, 164);
+  await addLive(gbp, two, 210, 4, 214);
+  await addLive(kes, two, 1.2, 0, 1.3);
+  await addLive(usd, three, 162, 0, 165);
+  await pool.query(`insert into price_values (item_id, source_id, value, selling, day, as_of, status, reason) values ($1, $2, 999, 999, $3, now(), 'held', 'first')`, [gbp, three, day()]);
+
+  const before = await group();
+  assert.deepEqual(before.outlets, [], 'nobody has chosen any');
+  await pool.query(`update price_sources set on_home = true, short_name = case when name = 'One' then 'Eins' else '' end`);
+  const { outlets, ...same } = await group();
+  assert.deepEqual({ ...same, outlets: [] }, before, 'nothing else changes');
+  assert.deepEqual(outlets[0], { sourceId: one, name: 'Eins', sourceName: 'One', sourceUrl: ONE, prices: [
+    { itemId: usd, value: 160, selling: 163, asOf: (await shown()).price.asOf }, { itemId: eur, value: 180, selling: 184, asOf: outlets[0].prices[1].asOf }] });
+  // Not older than 3 days, only currencies of the homepage, and nothing that waits for an admin.
+  assert.deepEqual(await tabs(), [['Eins', ['USD', 160, 163], ['EUR', 180, 184]], ['Two', ['USD', 161, 164]], ['Three', ['USD', 162, 165]]]);
+
+  // The page with all prices has every bank and every visible currency, also those that were not chosen for the homepage.
+  const all = async () => (await visitor.call('GET', '/api/prices'))[0].outlets.map((o: any) => [o.name, ...o.prices.map((p: any) => codes[p.itemId])]);
+  const hidden = await addItem('XXX', { visible: false, position: 5 });
+  await addLive(hidden, two, 5, 0, 6);
+  await pool.query('update price_sources set on_home = false where id = $1', [three]);
+  assert.deepEqual(await tabs(), [['Eins', ['USD', 160, 163], ['EUR', 180, 184]], ['Two', ['USD', 161, 164]]]);
+  assert.deepEqual(await all(), [['Eins', 'USD', 'EUR'], ['Two', 'USD', 'KES'], ['Three', 'USD']]);
+  await pool.query('update price_sources set on_home = false');
+  assert.deepEqual([await tabs(), (await all()).length], [[], 3], 'there it does not matter whether any was chosen');
+  await pool.query('update price_sources set on_home = true');
+
+  // Their order, one that is not chosen, one that is switched off, and one with nothing for these currencies.
+  await pool.query('update price_sources set position = 9 where id = $1', [one]);
+  assert.deepEqual((await tabs()).map((t: any) => t[0]), ['Two', 'Three', 'Eins']);
+  await pool.query('update price_sources set on_home = false where id = $1', [three]);
+  await pool.query('update price_sources set enabled = false where id = $1', [one]);
+  assert.deepEqual((await tabs()).map((t: any) => t[0]), ['Two']);
+  assert.deepEqual((await all()).map((t: any) => t[0]), ['Two', 'Three'], 'switched off is nowhere');
+  await pool.query('update price_items set on_home = false where id = $1', [usd]);
+  assert.deepEqual(await tabs(), []);
+
+  // By hand: in the tab of its bank, by any of its names, or in a new one at the end.
+  await pool.query('update price_items set on_home = true where id = $1', [usd]);
+  const typed = (item: string, sourceName: string, value: number, ago: number, sourceUrl?: string) => call('POST', `/items/${item}/value`, { value, selling: value + 1, asOf: day(ago), sourceName, ...(sourceUrl ? { sourceUrl } : {}) });
+  await typed(gbp, 'National Bank', 220, 1);
+  await typed(eur, 'national bank ', 190, 0, 'https://nbe.example/');
+  await typed(usd, 'Two', 170, 9);
+  assert.deepEqual(await tabs(), [['Two', ['USD', 161, 164]], ['National Bank', ['EUR', 190, 191], ['GBP', 220, 221]]]);
+  await typed(usd, 'TWO', 170, 0);
+  await typed(gbp, 'Two', 215, 3);
+  assert.deepEqual(await tabs(), [['Two', ['USD', 170, 171], ['GBP', 215, 216]], ['National Bank', ['EUR', 190, 191], ['GBP', 220, 221]]]);
+  const [first, second] = (await group()).outlets;
+  assert.deepEqual([first.sourceId, first.sourceUrl, second.sourceName, second.sourceUrl], [two, TWO, 'National Bank', null]);
+  assert.deepEqual([second.prices[0].sourceUrl, 'sourceUrl' in second.prices[1], 'sourceUrl' in first.prices[0]], ['https://nbe.example/', false, false], 'the link of one price stays with it');
+  assert.deepEqual(await all(), [['Two', 'USD', 'GBP', 'KES'], ['Three', 'USD'], ['National Bank', 'EUR', 'GBP']]);
+  await typed(gbp, 'National Bank', 219, 5);
+  await pool.query(`delete from price_values where value = 220`);
+  assert.deepEqual((await tabs())[1], ['National Bank', ['EUR', 190, 191]], 'typed ones get old too');
+
+  // Without any chosen bank that is switched on, the homepage is as it was, also with prices by hand.
+  await pool.query('update price_sources set enabled = false');
+  assert.deepEqual((await group()).outlets, []);
+  await call('POST', '/items', { kind: 'share', name: 'S', code: '', unit: 'birr', decimals: 2, onHome: true, visible: true, price: { value: 1, sourceName: 'Me', asOf: day() } });
+  const { markets } = await visitor.call('GET', '/api/homepage');
+  assert.deepEqual(markets.map((m: any) => [m.kind, 'outlets' in m]), [['currency', true], ['share', false]]);
+  assert.deepEqual((await visitor.call('GET', '/api/prices')).map((m: any) => [m.kind, 'outlets' in m]), [['currency', true], ['share', false]]);
+});
+
+test('a typed price belongs to a bank: which one', async () => {
+  const [one, usd, eur] = [await addSource(), await addItem('USD', { position: 1 }), await addItem('EUR', { position: 2 })];
+  await pool.query(`update price_sources set short_name = 'Uno', on_home = true`);
+  const two = await addSource(TWO);
+  const stock = await addSource('https://stock.example/', { kind: 'share', name: 'Stock' });
+  const type = (item: string, over: object) => call('POST', `/items/${item}/value`, { value: 160, selling: 163, asOf: day(), ...over });
+  const banks = async () => (await call('GET', '')).sources.filter((s: any) => s.kind === 'currency').map((s: any) => [s.name, s.url, s.enabled, s.onHome, s.position]);
+  const start = [['One', ONE, true, true, 1], ['Two', TWO, true, false, 2]];
+
+  // Two banks, one currency, one day. A name that comes along with an id does not count.
+  await type(usd, { sourceId: one, sourceName: 'Two' });
+  await type(usd, { sourceId: two.toUpperCase(), value: 161, sourceUrl: 'https://two.example/usd' });
+  let item = await shown();
+  assert.deepEqual([item.price.sourceId, item.price.value, item.price.sourceName, item.price.sourceUrl], [one, 160, 'One', ONE]);
+  assert.deepEqual(item.others.map((o: any) => [o.sourceId, o.value, o.sourceName, o.sourceUrl]), [[two, 161, 'Two', 'https://two.example/usd']]);
+  assert.deepEqual((await visitor.call('GET', `/api/prices/${usd}/history`)).map((v: any) => v.value), [160]);
+  // As the website from before sends it: a name, a short name, other capitals.
+  for (const [sourceName, value] of [['One', 162], ['uno', 162.1], ['  oNE ', 162.2]] as const) {
+    await type(usd, { sourceName, value });
+    assert.equal((await shown()).price.value, value);
+  }
+  assert.deepEqual([(await values()).length, await banks()], [2, start]);
+  // Typing again for that day without a link takes the link away, and nothing else was touched.
+  await type(usd, { sourceId: two, value: 161 });
+  item = await shown();
+  assert.deepEqual([item.price.value, item.others[0].sourceUrl], [162.2, TWO]);
+
+  // A new name: a new bank without a page, last, and shown.
+  await type(eur, { sourceName: 'New Bank' });
+  const added = [...start, ['New Bank', '', true, true, 3]];
+  assert.deepEqual(await banks(), added);
+  assert.deepEqual((await visitor.call('GET', '/api/homepage')).markets[0].outlets.map((o: any) => [o.name, o.sourceUrl, o.prices.length]), [['Uno', ONE, 1], ['New Bank', null, 1]]);
+  await type(usd, { sourceName: 'NEW BANK' });
+  // In one step with a new item, also by two admins at once.
+  const made = await Promise.all(['AAA', 'BBB', 'CCC', 'DDD'].map((code) => call('POST', '/items', {
+    kind: 'currency', name: code, code, unit: 'birr', decimals: 2, onHome: false, visible: true, price: { value: 5, asOf: day(), sourceName: code === 'BBB' ? 'at ONCE' : 'At once' } })));
+  await Promise.all([usd, eur].map((i) => type(i, { sourceName: 'Again at once' })));
+  assert.deepEqual((await banks()).map((b: any) => b[0].toLowerCase()), ['one', 'two', 'new bank', 'at once', 'again at once']);
+  assert.equal(new Set((await pool.query('select source_id from price_values where item_id = any($1)', [made.map((m) => m.id)])).rows.map((r) => r.source_id)).size, 1);
+  assert.deepEqual((await call('GET', '')).items.find((i: any) => i.id === usd).latest.map((l: any) => [Object.keys(l).join(), l.sourceId, l.value, l.selling]).slice(0, 2),
+    [['sourceId,value,selling,asOf', one, 162.2, 163], ['sourceId,value,selling,asOf', two, 161, 163]]);
+
+  // Refused, and nothing is left behind.
+  const rows = [await values(), await banks()];
+  for (const over of [{ sourceId: missing }, { sourceId: stock }, { sourceId: 'x' }, { sourceId: null }, {}, { sourceName: ' ' }, { sourceName: 'N'.repeat(101) }, { sourceName: 'Wrong', selling: 150 }]) await rejects(type(usd, over), 'invalid');
+  const paper = await addItem('PAPER', { kind: 'share' });
+  await rejects(call('POST', `/items/${paper}/value`, { value: 1, asOf: day(), sourceId: stock }), 'invalid', /Only the price of a currency/);
+  await rejects(call('POST', `/items/${paper}/value`, { value: 1, asOf: day(), sourceId: one, sourceName: 'Me' }), 'invalid', /Only the price of a currency/);
+  await rejects(call('POST', '/items', { kind: 'currency', name: 'Left', code: 'LFT', unit: 'birr', decimals: 2, onHome: true, visible: true, price: { value: 9, selling: 5, asOf: day(), sourceName: 'Left bank' } }), 'invalid');
+  assert.deepEqual([await values(), await banks()], rows);
+  assert.ok(!('latest' in (await call('GET', '')).items.find((i: any) => i.id === paper)));
+
+  // A removed bank takes its typed prices along. The others keep theirs.
+  await call('DELETE', `/sources/${one}`);
+  item = (await visitor.call('GET', '/api/prices'))[0].items.find((i: any) => i.id === usd);
+  assert.deepEqual([item.price.sourceName, item.price.value], ['Two', 161]);
+});
+
+test('a typed price and the page of its bank', async () => {
+  const [one, item] = [await addSource(), await addItem()];
+  await addLive(item, one, 150, 2, 153);
+  const type = (value: number, ago = 0) => call('POST', `/items/${item}/value`, { value, selling: value + 3, asOf: day(ago), sourceId: one });
+  const now = async () => [(await shown()).price.value, (await call('GET', '')).items[0].held.map((h: any) => h.value)];
+  bank([151, 154]);
+  await run();
+  assert.deepEqual(await now(), [151, []]);
+  // Typed over it. The page is read again on that day, by hand and by itself, and changes nothing.
+  await type(152);
+  assert.deepEqual([await now(), (await values()).length], [[152, []], 2]);
+  bank([151.5, 154.5]);
+  let status = await run();
+  assert.deepEqual([await now(), status.items[0]!.problem, status.sources[0]!.problem], [[152, []], null, null]);
+  bank([190, 194]);
+  await next(clock(9));
+  await timer(9, 1);
+  assert.deepEqual(await now(), [152, []], 'nor does a jump wait');
+  assert.equal(reads(ONE), 3);
+
+  // The next day: what the page says counts again, without a person, also when the only reading was the one that was typed over.
+  await pool.query(`delete from price_values where value = 150`);
+  await pool.query(`update price_values set day = day - 1, as_of = as_of - interval '1 day'`);
+  bank([153, 156]);
+  await run();
+  assert.deepEqual([await now(), (await visitor.call('GET', `/api/prices/${item}/history`)).map((v: any) => v.value)], [[153, []], [152, 153]]);
+  // Far from the last price: a person looks at it. Typing answers what waits.
+  bank([190, 194]);
+  await run();
+  assert.deepEqual(await now(), [153, [190]]);
+  await type(189, 1);
+  assert.deepEqual(await now(), [153, [190]], 'typed for an older day');
+  await type(189);
+  assert.deepEqual(await now(), [189, []]);
+  // A rejected number stays rejected, also after something was typed.
+  await pool.query('delete from price_values');
+  await addLive(item, one, 100, 3, 102);
+  bank([130, 133]);
+  const { items: [{ held: [held] }] } = await run() as any;
+  await call('POST', '/reject', { ids: [held.id] });
+  await type(101, 1);
+  status = await run();
+  assert.deepEqual([await now(), status.items[0]!.problem], [[101, []], 'One: this price was rejected before.']);
+});
+
+test('a bank without a page', async () => {
+  const input = { kind: 'currency', name: 'Hand', url: '', enabled: true, onHome: true };
+  await call('POST', '/sources', input);
+  await call('POST', '/sources', { ...input, name: 'Other' });
+  const item = await addItem();
+  const [hand, other] = (await call('GET', '')).sources;
+  assert.deepEqual([hand.url, other.url, hand.problem], ['', '', null]);
+  for (const kind of ['share', 'commodity']) await rejects(call('POST', '/sources', { kind, name: 'No page', url: '', enabled: true }), 'invalid');
+  await assert.rejects(pool.query(`insert into price_sources (kind, name) values ('share', 'No page')`), { code: '23514' });
+  const type = (value: number, ago = 0) => call('POST', `/items/${item}/value`, { value, asOf: day(ago), sourceId: hand.id });
+  await type(100, 1);
+
+  // Alone: a round has nothing to read, says nothing about it, and is done until tomorrow.
+  let status = await run();
+  assert.deepEqual([status.problem, status.items[0]!.problem, status.sources.map((s) => [s.problem, s.lastCheckedAt])], [null, null, [[null, null], [null, null]]]);
+  await next(clock(9));
+  assert.equal(await timer(9, 1), 'tomorrowT09:00');
+  // Next to one that is read: no later tries because of it.
+  const one = await addSource(ONE, { position: 3 });
+  await addLive(item, one, 101, 1, 103);
+  bank([102, 104]);
+  await next(clock(9));
+  assert.equal(await timer(9, 1), 'tomorrowT09:00');
+  assert.deepEqual([net.calls.length > 0, net.calls.every((c) => c.startsWith('https://one.example/'))], [true, true]);
+  status = await prices.getAdmin();
+  assert.deepEqual(status.sources.map((s) => [s.name, s.problem, Boolean(s.lastSuccessAt)]), [['Hand', null, false], ['Other', null, false], ['One', null, true]]);
+  assert.equal((await shown()).price.value, 100);
+
+  // It gets a page: the first reading waits for a person, although a price was typed after that.
+  await call('PUT', `/sources/${hand.id}`, { ...input, url: TWO });
+  await type(100, 1);
+  bank([101, 103], day(), TWO);
+  status = await run();
+  assert.deepEqual([status.items[0]!.current!.value, status.items[0]!.held.map((h) => [h.value, h.reason])], [100, [[101, 'first']]]);
+  await call('POST', '/approve', { ids: [status.items[0]!.held[0]!.id] });
+  assert.equal((await shown()).price.value, 101);
+  // And loses it again. Its prices stay. The website from before sends the empty address back.
+  await call('PUT', `/sources/${hand.id}`, { ...input, onHome: undefined });
+  assert.deepEqual([(await shown()).price.value, (await shown()).price.sourceUrl, (await call('GET', '')).sources[0].onHome], [101, null, true]);
+  await rejects(call('PUT', `/sources/${(await addSource('https://goods.example/', { kind: 'commodity', name: 'G' }))}`, { kind: 'commodity', name: 'G', url: '', enabled: true }), 'invalid');
+});
+
 test('an item and its price in one step', async () => {
   const base = { code: '', unit: 'birr', decimals: 2, onHome: true, visible: true };
   const price = { value: 160, sourceName: 'The bank', asOf: day() };
@@ -688,8 +933,8 @@ test('an item and its price in one step', async () => {
 
 test('an item that only gets prices by hand is not reported as missing', async () => {
   const [source, item, other, bare] = [await addSource(), await addItem('XOF'), await addItem('EUR'), await addItem('KES')];
-  await addLive(item, null, 5, 1);
-  await addLive(other, null, 188, 1);
+  const hand = await addSource('https://hand.example/', { name: 'Hand', enabled: false, position: 3 });
+  for (const [i, value] of [[item, 5], [other, 188]] as const) await call('POST', `/items/${i}/value`, { value, sourceId: hand, asOf: day(1) });
   await addLive(other, source, 187, 2);
   net.pages.set(ONE, { body: oneTable(day(), [['GBP', 200, 204]]) });
   const problems = async () => Object.fromEntries((await run()).items.map((i) => [i.code, i.problem]));
@@ -736,6 +981,8 @@ test('the practice outlets of the preview work', async () => {
     const markets = await readMarkets(own.pool, true);
     assert.deepEqual(markets.map((m) => [m.kind, m.items.length, m.total]), [['currency', 5, 9], ['commodity', 5, 5], ['share', 5, 7]]);
     const status = await run(one);
+    const { outlets } = markets[0]!;
+    assert.deepEqual(outlets!.map((o) => [o.name, o.prices.length]), [['Bank One', 5], ['Bank Two', 5], ['Bank Four', 3], ['Bank Six', 1]]);
     assert.equal(status.problem, null);
     assert.deepEqual(held(status), waiting);
     assert.deepEqual(status.items.filter((i) => i.problem).map((i) => i.code), ['KES', 'SIDAX'], 'gold is only typed by hand');

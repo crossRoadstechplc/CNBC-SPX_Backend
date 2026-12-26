@@ -14,7 +14,18 @@ export interface Price {
   value: number; selling: number | null; changePercent: number | null; asOf: string;
 }
 interface ItemRow { id: string; kind: PriceKind; name: string; code: string; unit: string; decimals: number; position: number; onHome: boolean; visible: boolean; problem: string | null }
-interface NewestRow extends Omit<Price, 'changePercent'> { itemId: string; enabled: boolean; day: string; before: number | null }
+interface NewestRow extends Omit<Price, 'changePercent'> {
+  itemId: string; enabled: boolean; day: string; before: number | null;
+  /** Of the outlet. `chosen`: whether any outlet is on the homepage at all. */
+  onHome: boolean; shortName: string; chosen: boolean; page: string | null;
+  /** Among the outlets. */
+  place: number;
+}
+export interface HomeOutlet {
+  sourceId: string; name: string; sourceName: string; sourceUrl: string | null;
+  /** With an address of its own when an admin typed one for this price. */
+  prices: { itemId: string; value: number; selling: number | null; asOf: string; sourceUrl?: string }[];
+}
 
 /** Every item of the site with the price that is shown and those of the other outlets. */
 export async function readItems(db: Pick<Db, 'query'>, where = 'true', values: unknown[] = []) {
@@ -22,15 +33,17 @@ export async function readItems(db: Pick<Db, 'query'>, where = 'true', values: u
     // An item that only ever got prices by hand is not expected in an outlet, so that is no problem.
     `select id, kind, name, code, unit, decimals, position, on_home as "onHome", visible,
        case when problem = '${NOT_FOUND}' and exists (select 1 from price_values where item_id = i.id)
-         and not exists (select 1 from price_values where item_id = i.id and source_id is not null) then null else problem end as problem
+         and not exists (select 1 from price_values where item_id = i.id and source_id is not null and (not by_hand or read_at is not null)) then null else problem end as problem
      from price_items i where ${where} order by position, name, id`, values);
   if (!items.length) return [];
   const { rows: newest } = await db.query<NewestRow>(
-    `select o.item as "itemId", o.source as "sourceId", coalesce(o.name, v.typed_name) as "sourceName", coalesce(o.url, v.typed_url) as "sourceUrl", o.enabled,
-       v.value, v.selling, ${isoTime('v.as_of')} as "asOf", v.day::text as day, b.value as before
+    `select o.item as "itemId", o.source as "sourceId", coalesce(o.name, v.typed_name) as "sourceName", coalesce(v.typed_url, o.url) as "sourceUrl", o.url as page, o.enabled,
+       v.value, v.selling, ${isoTime('v.as_of')} as "asOf", v.day::text as day, b.value as before,
+       coalesce(o.on_home, false) as "onHome", o.short_name as "shortName", exists (select 1 from price_sources where enabled and on_home) as chosen,
+       (dense_rank() over (order by o.position, o.name, o.source))::int as place
      from (
-       select i.id as item, s.id as source, s.name, s.url, s.enabled, s.position from price_items i join price_sources s on s.kind = i.kind where i.id = any($1::uuid[])
-       union all select id, null, null, null, true, 0 from unnest($1::uuid[]) as x (id)) o
+       select i.id as item, s.id as source, s.name, s.url, s.enabled, s.position, s.on_home, s.short_name from price_items i join price_sources s on s.kind = i.kind where i.id = any($1::uuid[])
+       union all select id, null, null, null, true, 0, false, '' from unnest($1::uuid[]) as x (id)) o
      cross join lateral (select * from price_values where item_id = o.item and status = 'live'
        and origin = coalesce(o.source, '00000000-0000-0000-0000-000000000000') order by day desc limit 1) v
      left join lateral (select value from price_values where item_id = o.item and status = 'live' and origin = v.origin and day < v.day order by day desc limit 1) b on true
@@ -46,21 +59,40 @@ export async function readItems(db: Pick<Db, 'query'>, where = 'true', values: u
     const fresh = outlets.filter((r) => r.enabled && daysBetween(r.day, now) <= FRESH_DAYS);
     const read = fresh[0] ?? outlets.reduce<NewestRow | undefined>((best, r) => (!best || r.day > best.day ? r : best), undefined);
     const shown = typed && (!read || typed.day >= read.day) ? typed : read;
-    return { item, price: shown ? price(shown) : null, others: fresh.filter((r) => r !== shown).map(price) };
+    return { item, price: shown ? price(shown) : null, others: fresh.filter((r) => r !== shown).map(price), fresh, chosen: mine.some((r) => r.chosen),
+      latest: outlets.map(({ sourceId, value, selling, asOf }) => ({ sourceId: sourceId!, value, selling, asOf })) };
   });
 }
 
-/** What visitors see. On the homepage only the chosen items, and without the other outlets. */
+/** The banks a visitor can choose from, in the outlets' order, with their prices for these currencies. */
+function bankOutlets(items: Awaited<ReturnType<typeof readItems>>, home: boolean): HomeOutlet[] {
+  // Nobody has chosen any for the homepage: it shows one price for each currency, as before.
+  if (home && !items.some((i) => i.chosen)) return [];
+  const outlets = new Map<string, HomeOutlet>();
+  const banks = items.flatMap(({ item, fresh }) => fresh.filter((r) => !home || r.onHome).map((r) => ({ r, item })));
+  // The sort keeps the currencies of one bank in theirs.
+  for (const { r, item } of banks.sort((a, b) => a.r.place - b.r.place)) {
+    const id = r.sourceId!;
+    const outlet = outlets.get(id) ?? { sourceId: id, name: r.shortName || r.sourceName, sourceName: r.sourceName, sourceUrl: r.page, prices: [] };
+    outlet.prices.push({ itemId: item.id, value: r.value, selling: r.selling, asOf: r.asOf, ...(r.sourceUrl && r.sourceUrl !== r.page ? { sourceUrl: r.sourceUrl } : {}) });
+    outlets.set(id, outlet);
+  }
+  return [...outlets.values()];
+}
+
+/** What visitors see. On the homepage only the chosen items and banks, and without the other outlets of each item. */
 export async function readMarkets(db: Pick<Db, 'query'>, home: boolean) {
   const all = (await readItems(db, 'i.visible')).filter((i) => i.price);
   return KINDS.flatMap((kind) => {
     const mine = all.filter((i) => i.item.kind === kind);
-    const items = (home ? mine.filter((i) => i.item.onHome).slice(0, ON_HOME) : mine).map(({ item: { id, name, code, unit, decimals }, price, others }) => (
+    const chosen = home ? mine.filter((i) => i.item.onHome).slice(0, ON_HOME) : mine;
+    const items = chosen.map(({ item: { id, name, code, unit, decimals }, price, others }) => (
       { id, kind, name, code, unit, decimals, price: price!, others: home ? [] : others }));
     // Of all of them, so that one sentence can sum up the day. Counted as shown, with two decimals.
     const ways = mine.flatMap(({ price }) => (price!.changePercent === null ? [] : [Math.sign(Math.round(price!.changePercent * 100))]));
     const count = (way: number) => ways.filter((w) => w === way).length;
-    return items.length ? [{ kind, items, total: mine.length, moves: { up: count(1), down: count(-1), same: count(0) } }] : [];
+    return items.length ? [{ kind, items, total: mine.length, moves: { up: count(1), down: count(-1), same: count(0) },
+      ...(kind === 'currency' ? { outlets: bankOutlets(chosen, home) } : {}) }] : [];
   });
 }
 

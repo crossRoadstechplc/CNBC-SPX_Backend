@@ -260,7 +260,7 @@ for (const order of ['before', 'after'] as const) {
         }
       }
       const article = await oldSampleDollar(own.pool);
-      if (order === 'before') assert.deepEqual(await migrate(own.url), ['005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
+      if (order === 'before') assert.deepEqual(await migrate(own.url), ['005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
       await createRates({ ratesUrl: fake.url }, own.pool).refresh();
       const site = await startServer({ RATES_URL: fake.url }, {}, own.pool);
       const guest = new Caller(site);

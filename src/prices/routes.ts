@@ -17,7 +17,11 @@ import { KINDS, ON_HOME, readHistory, readMarkets } from './shown.ts';
 
 const kind = z.enum(KINDS);
 const DECIMALS = 'The number of decimals must be a whole number from 0 to 6.';
-const sourceInput = z.strictObject({ kind, name: needed(100, 'The name'), url: text(1000, 'The address'), enabled: z.boolean() });
+const sourceInput = z.strictObject({
+  kind, name: needed(100, 'The name'), url: text(1000, 'The address'), enabled: z.boolean(),
+  // Left out by websites from before the banks on the homepage.
+  onHome: z.boolean().optional(), shortName: text(40, 'The short name').optional(),
+}).refine((s) => !s.onHome || s.kind === 'currency', { error: 'Only outlets of currencies can be chosen for the homepage.' });
 const itemInput = z.strictObject({
   kind, name: needed(100, 'The name'),
   code: text(12, 'The code').transform((c) => c.toUpperCase()).refine((c) => /^([A-Z0-9][A-Z0-9.\-]*)?$/.test(c), { error: 'The code can only have letters, digits, points and hyphens.' }),
@@ -27,10 +31,11 @@ const PRICE = 'The price must be a number above zero.';
 const amount = z.number({ error: PRICE }).positive({ error: PRICE }).lt(1e12, { error: PRICE });
 const WHEN = 'Please give the day of the price.';
 const typedInput = z.strictObject({
-  value: amount, selling: amount.nullish(), sourceName: needed(100, 'The source'), sourceUrl: webAddress('The address of the source').optional(),
+  value: amount, selling: amount.nullish(), sourceName: text(100, 'The source').optional(),
+  sourceId: z.string().refine(isId, { error: 'Please choose the bank from the list.' }).optional(), sourceUrl: webAddress('The address of the source').optional(),
   asOf: z.union([z.iso.datetime({ offset: true }), z.iso.date()], { error: WHEN }).transform((v) => new Date(v))
     .refine((d) => d.getTime() > Date.UTC(1990, 0, 1), { error: WHEN }).refine((d) => daysBetween(today(d.getTime()), today()) >= 0, { error: 'That day has not come yet.' }),
-});
+}).refine((t) => t.sourceId || t.sourceName, { error: 'The source is missing.' });
 const newItemInput = itemInput.extend({ price: typedInput.optional() });
 const orderInput = z.strictObject({ kind, ids: ids(1000, 'The list is too long.') });
 const heldInput = z.strictObject({ ids: ids(1000, 'The list is too long.').refine((list) => list.length > 0, { error: 'Please choose a price.' }) });
@@ -53,7 +58,9 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
     if (!isId(value)) throw new ApiError('not_found', `This ${what} no longer exists.`);
     return value;
   };
-  const addressOf = (url: string) => {
+  /** Null for a bank whose prices are only typed. */
+  const addressOf = ({ kind: k, url }: { kind: string; url: string }) => {
+    if (!url && k === 'currency') return null;
     try {
       return checkAddress(url).href;
     } catch (error) {
@@ -84,18 +91,19 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
   router.post('/prices/sources', limit('outletSave'), body, json(async (req) => {
     const s = parse(sourceInput, req.body);
     await db.query(
-      `insert into price_sources (kind, name, url, enabled, position) select $1, $2, $3, $4, coalesce(max(position), 0) + 1 from price_sources where kind = $1`,
-      [s.kind, s.name, addressOf(s.url), s.enabled]);
+      `insert into price_sources (kind, name, url, enabled, on_home, short_name, position) select $1, $2, $3, $4, $5, $6, coalesce(max(position), 0) + 1 from price_sources where kind = $1`,
+      [s.kind, s.name, addressOf(s), s.enabled, s.onHome ?? false, s.shortName ?? '']);
   }));
   router.put('/prices/sources/:id', limit('outletSave'), body, json(async (req) => {
     const id = idOf(req.params.id, 'outlet');
     const s = parse(sourceInput, req.body);
-    const url = addressOf(s.url);
+    const url = addressOf(s);
     await transaction(db, async (client) => {
-      const { rows: [old] } = await client.query<{ kind: string; url: string }>('select kind, url from price_sources where id = $1 for update', [id]);
+      const { rows: [old] } = await client.query<{ kind: string; url: string | null }>('select kind, url from price_sources where id = $1 for update', [id]);
       if (!old) throw new ApiError('not_found', 'This outlet no longer exists.');
       if (old.kind !== s.kind) throw new ApiError('invalid', 'The kind of an outlet cannot be changed.');
-      await client.query('update price_sources set name = $2, url = $3, enabled = $4 where id = $1', [id, s.name, url, s.enabled]);
+      await client.query('update price_sources set name = $2, url = $3, enabled = $4, on_home = coalesce($5, on_home), short_name = coalesce($6, short_name) where id = $1',
+        [id, s.name, url, s.enabled, s.onHome ?? null, s.shortName ?? null]);
       if (old.url === url) return;
       // Another page is another outlet in all but name: what waited came from the old one, and a person looks at the first new prices.
       await client.query('update price_sources set page_since = clock_timestamp(), last_checked_at = null, last_success_at = null, problem = null where id = $1', [id]);
@@ -118,17 +126,40 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
          or ($2 = '' or code = '') and regexp_replace(lower(name), '\\s', '', 'g') = regexp_replace(lower($3), '\\s', '', 'g')) limit 1`, [i.kind, i.code, i.name]);
     if (same) throw new ApiError('invalid', `"${same.name}" is already in the list. You can type a price there.`);
   };
-  /** A price by hand is live at once, and replaces the one by hand of the same day. */
+  /** The bank that a typed price of a currency belongs to: the chosen one, the one with that name, or a new one without a page. */
+  const bankOf = async (client: Pick<Db, 'query'>, { sourceId, sourceName }: z.output<typeof typedInput>) => {
+    if (sourceId) {
+      const { rows: [bank] } = await client.query<{ id: string }>(`select id from price_sources where id = $1 and kind = 'currency' for key share`, [sourceId]);
+      if (!bank) throw new ApiError('invalid', 'This bank is no longer in the list. Please choose another one.');
+      return bank.id;
+    }
+    // One at a time, so that two admins who type the same new bank get one.
+    await client.query(`select pg_advisory_xact_lock(hashtext('cnbc-spx-price-banks'))`);
+    const { rows: [known] } = await client.query<{ id: string }>(
+      `select id from price_sources where kind = 'currency' and lower($1) in (lower(btrim(name)), lower(btrim(short_name)))
+       order by lower(btrim(name)) = lower($1) desc, enabled desc, position, id limit 1 for key share`, [sourceName]);
+    if (known) return known.id;
+    const { rows: [made] } = await client.query<{ id: string }>(
+      `insert into price_sources (kind, name, on_home, position) select 'currency', $1, true, coalesce(max(position), 0) + 1 from price_sources where kind = 'currency' returning id`, [sourceName]);
+    return made!.id;
+  };
+  /** A price by hand is live at once, and takes the place of the one that its bank, or for other kinds an admin, gave for the same day. */
   const saveTyped = async (client: Pick<Db, 'query'>, id: string, itemKind: string, input: z.output<typeof typedInput>) => {
     const selling = input.selling ?? null;
     if (itemKind !== 'currency' && selling !== null) throw new ApiError('invalid', 'Only currencies have a selling price.');
     const problem = itemKind === 'currency' ? currencyProblem(input.value, selling) : null;
     if (problem) throw new ApiError('invalid', `Please check the numbers: ${problem}.`);
+    if (itemKind !== 'currency' && input.sourceId) throw new ApiError('invalid', 'Only the price of a currency belongs to a bank.');
+    const bank = itemKind === 'currency' ? await bankOf(client, input) : null;
+    const day = today(input.asOf.getTime());
+    // What waits for that day or an older one is answered by it.
+    if (bank) await client.query(`delete from price_values where item_id = $1 and origin = $2 and status = 'held' and day <= $3`, [id, bank, day]);
     await client.query(
-      `insert into price_values (item_id, typed_name, typed_url, value, selling, day, as_of, status) values ($1, $2, $3, $4, $5, $6, $7, 'live')
+      `insert into price_values (item_id, source_id, by_hand, typed_name, typed_url, value, selling, day, as_of, status) values ($1, $8, true, $2, $3, $4, $5, $6, $7, 'live')
        on conflict (item_id, origin, day) where status = 'live' do update set typed_name = excluded.typed_name, typed_url = excluded.typed_url,
+         read_at = case when price_values.by_hand then price_values.read_at else price_values.saved_at end, by_hand = true, reason = null, previous = null,
          value = excluded.value, selling = excluded.selling, as_of = excluded.as_of, saved_at = now()`,
-      [id, input.sourceName, input.sourceUrl ?? null, input.value, selling, today(input.asOf.getTime()), input.asOf]);
+      [id, bank ? null : input.sourceName, input.sourceUrl ?? null, input.value, selling, day, input.asOf, bank]);
   };
   router.post('/prices/items', body, json(async (req) => {
     const { price, ...i } = parse(newItemInput, req.body);

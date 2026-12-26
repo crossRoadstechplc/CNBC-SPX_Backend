@@ -9,6 +9,7 @@ import { ApiError } from './errors.ts';
 import { getHomepage } from './homepage.ts';
 import { json, parse } from './http.ts';
 import type { createLimits } from './limits.ts';
+import { pattern, readQuery, searchAll } from './search.ts';
 import type { Sessions } from './session.ts';
 
 export const TOPICS = ['economics', 'policy', 'finance', 'markets', 'industries', 'technology'] as const;
@@ -134,14 +135,11 @@ async function listTopicVideos(db: Db, topic: string, cursor: unknown) {
 
 const FOUND = { article: 15, video: 10, term: 5 };
 
-/** Finds items that have every word somewhere, as part of a word too, so it works in any language and script. */
+/** The answer without a scope, for websites and apps from before src/search.ts. Finds items that have every word somewhere, as part of a word too, so it works in any language and script. */
 export async function search(db: Db, input: unknown) {
-  // Control characters, and the marks that separate words in Ethiopic text, count as spaces.
-  const query = (typeof input === 'string' ? input : '').normalize('NFC').replace(/[\p{C}\u1361\u1362]+/gu, ' ').trim().slice(0, 100).trim();
-  if ([...query].length < 2) return [];
-  const pattern = (text: string) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
-  const words = [...new Set(query.split(/\s+/))].slice(0, 8).map(pattern);
-  const values = [words, pattern(query)];
+  const asked = readQuery(input);
+  if (!asked) return [];
+  const values = [asked.words.map(pattern), pattern(asked.query)];
   const score = (title: string, about: string) =>
     `case when ${title} ilike $2 then 3 when ${title} ilike all($1::text[]) then 2 when ${about} ilike $2 then 1 else 0 end as score`;
   const [articles, videos, terms] = await Promise.all([
@@ -207,6 +205,6 @@ export function editorialRoutes(db: Db, sessions: Sessions, limit: ReturnType<ty
     return rows;
   }));
 
-  router.get('/search', limit('search'), json(async (req) => search(db, req.query.q)));
+  router.get('/search', limit('search'), json(async (req) => (req.query.scope === 'all' ? searchAll : search)(db, req.query.q)));
   return router;
 }

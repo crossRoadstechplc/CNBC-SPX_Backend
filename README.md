@@ -174,6 +174,10 @@ and reports work with their ids unchanged. Any new query about videos must say `
   with the newest public ones when the page is read. A headline and times chosen for one video are not used for another. The preview shows
   exactly what visitors would see, so private items are missing there too.
 - Nothing on these pages is cached, so an item that is made private is gone at once.
+- **Search.** `GET /api/search?q=...&scope=all` looks in stories, videos with their transcripts, lessons, words, prices and topics (`src/search.ts`) and answers in
+  groups. Every word has to occur, a part of a word is enough. Without `scope` it gives the answer from before. It reads all public texts each time:
+  measured on a laptop with 500 articles and 500 videos of 30,000 characters, 0.05 to 0.1 seconds for common words and about 0.3 for a rare one.
+  If that ever becomes too slow, a trigram index (`pg_trgm`) on `transcript` helps rare words.
 - Lists of videos on the homepage, on topic pages and in search leave `transcript` empty, because transcripts can be very long.
 - Article text is plain text with the few marks described in the app's `src/lib/types.ts`. HTML and links without `https://` are refused.
 - Hidden figures are left out of every public answer. Only admins can read their history.
@@ -260,8 +264,13 @@ manages outlets and items in `/admin/prices`.
   An outlet of commodities is read again only when it gave nothing at all. Later tries never use the AI, and never replace a price or a message by something worse.
 - **What waits for a person.** The first price of an item from an outlet (again after the page, the code or the unit was changed), and a change of more than 10% (currencies) or
   15% (commodities, shares). Everything else goes live by itself. A rejected number is not offered again until the outlet gives another one.
-- **What is shown.** The first enabled outlet in the order with a price of the last 3 days, or else the newest price there is. A typed price wins until an outlet has
-  a newer day, so an item that no outlet has keeps it, with its date. Such an item gets no note that it was not found. Deleting an outlet also deletes what it said; switching it off keeps that.
+- **What is shown.** The first enabled outlet in the order with a price of the last 3 days, or else the newest price there is. For commodities and shares a typed price
+  wins until an outlet has a newer day, so an item that no outlet has keeps it, with its date. Such an item gets no note that it was not found. Deleting an outlet also deletes what it said; switching it off keeps that.
+- **Several banks.** `outlets` of the currencies has one entry for each bank with a price of the last 3 days, in the outlets' order. `GET /api/prices` has every bank that is switched on and every visible currency. `GET /api/homepage` has only the banks with `on_home` and the
+  currencies chosen for the homepage. `short_name` is the bank's name in that small place.
+- **Currencies by hand** belong to a bank: `sourceId`, or the `sourceName` compared with the names and short names of the banks. An unknown name makes a new bank without a page,
+  which is never read. A typed price takes the place of what was read that day, and another reading of that day does not change it. A newer day does.
+  Migration 012 moved the older typed prices of currencies to their banks in the same way.
 - **By hand.** `POST /api/admin/prices/items` takes the item and, if wanted, its first `price` in one step: both are saved, or neither. An item that is already
   in the list is refused.
 - **Outlets** follow the same rules as those of the newsroom: https only, `robots.txt`, no private addresses. "Ethiopian Stock Market" starts switched off: its terms ask
@@ -289,7 +298,7 @@ manages outlets and items in `/admin/prices`.
 ## Limits
 
 Each account: 5 comments, 10 shares, 10 reports, 30 blocks and 60 likes a minute (`migrations/002_app.sql`). Each network address has
-wider limits, 90 searches, and 10 shares a minute when logged out (`src/limits.ts`). Those are counted in memory, so with several
+wider limits, 300 searches, and 10 shares a minute when logged out (`src/limits.ts`). Those are counted in memory, so with several
 servers each counts separately.
 
 ## Local only

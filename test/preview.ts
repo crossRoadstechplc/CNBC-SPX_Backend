@@ -48,6 +48,10 @@ const VIDEOS: [string, string, string, string][] = [
   ['00000000-0000-4000-8000-000000000208', 'mfbb8UTy6S4', '2026-10-08', 'Ethiopia Tracks Reforms To Boost AFCFTA Trade'],
 ];
 
+/** For the search: "Berbera" is in no title and in no other text. */
+const LONG_TRANSCRIPT = `${'This is an invented transcript for the preview, and nobody said it. '.repeat(60)}
+One buyer sent the first containers through the port of Berbera, because the road there was open. ${'The rest of it is invented as well. '.repeat(60)}`;
+
 const NOT_READY = 'NOT RUNNING. Start it with: node test/preview.ts (in the server folder)\n';
 
 if (process.argv[2] === 'stop') {
@@ -65,8 +69,8 @@ async function fill(db: Db) {
   for (const [id, youtubeId, date, title] of VIDEOS) {
     await db.query(
       `insert into content (id, title, synopsis, transcript, source, youtube_id, visibility, created_at, published_at)
-       values ($1, $2, $2, 'The transcript of this video is not part of the preview.', 'youtube', $3, 'public', $4, $4)`,
-      [id, title, youtubeId, `${date}T09:00:00Z`]);
+       values ($1, $2, $2, $5, 'youtube', $3, 'public', $4, $4)`,
+      [id, title, youtubeId, `${date}T09:00:00Z`, youtubeId === 'l9pQPh3QEeA' ? LONG_TRANSCRIPT : 'The transcript of this video is not part of the preview.']);
   }
   await db.query(
     `insert into content (title, synopsis, source, youtube_id) values ('Private video, only for admins', 'Not public yet.', 'youtube', '_HumeUBj2Ls')`);
@@ -201,6 +205,10 @@ Newsroom (outlets and the AI are stand-ins, all texts are invented, and no reque
 
 Prices (outlets and the AI are stand-ins, all numbers are invented):
 - Currencies, commodities and shares have live prices of the last days. "Practice Bank One" is shown, "Practice Bank Two" is there to compare.
+- The homepage has the tabs "Bank One", "Bank Two", "Bank Four" and "Bank Six". Bank Four has no dirham and no yuan.
+  "Practice Bank Five" is not chosen for the homepage, so it is only on the Market data page.
+- "Practice Bank Six" has no page: its only price, the pound, is typed. The euro of Bank Two is typed too, in place of today's reading.
+- Search: "berbera" is only in the transcript of the video about coffee exports.
 - Two prices wait: a jump of the euro at Bank One, and the first price of the Swiss franc there. "Practice Bank Closed" cannot be read.
 - The Kenyan shilling is in no outlet, so it says so. Gold is typed by an admin. Sidama Bank has no price yet.
 - "Read now" takes a few seconds. The prices move a little with every round. Wheat is not in a table: the stand-in for the AI finds it.

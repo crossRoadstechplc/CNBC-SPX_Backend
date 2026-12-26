@@ -437,7 +437,7 @@ test('006 on a database in use: existing videos count as seen, and the switch is
       insert into content (title, source, youtube_id) values ('A', 'youtube', '${id(1)}'), ('A again', 'youtube', '${id(1)}'), ('B', 'youtube', '${id(2)}');
       insert into content (title, source, video_path) values ('Upload', 'upload', 'a.mp4');
       insert into content (kind, title) values ('news', 'Story')`);
-    assert.deepEqual(await migrate(own.url), ['006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
+    assert.deepEqual(await migrate(own.url), ['006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
     assert.deepEqual((await own.pool.query('select youtube_id from youtube_seen order by 1')).rows.map((r) => r.youtube_id), [id(1), id(2)]);
     fake.xml = feedXml(videos(1, 3));
     const one = createYouTubeFeed({ youtubeChannelId: CHANNEL, youtubeNewVideos: 'private' }, own.pool, { url: fake.url });

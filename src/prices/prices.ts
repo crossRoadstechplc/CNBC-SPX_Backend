@@ -34,9 +34,9 @@ const unreadable = (kind: PriceKind) => `None of the outlets for ${{ currency: '
 
 /**
  * Outlets of the morning round that may still bring something today ($1): banks without today's price for a visible currency, because many
- * publish later. Prices of commodities are often older by nature, so there only an outlet that gave nothing at all counts.
+ * publish later. A price by hand counts too, and a bank without a page is never late. Prices of commodities are often older by nature, so there only an outlet that gave nothing at all counts.
  */
-const LATE = `(s.kind = 'currency' and exists (select 1 from price_items i where i.kind = s.kind and i.visible
+const LATE = `(s.kind = 'currency' and s.url is not null and exists (select 1 from price_items i where i.kind = s.kind and i.visible
     and not exists (select 1 from price_values v where v.item_id = i.id and v.origin = s.id and v.day >= $1))
   or s.kind = 'commodity' and (s.problem is not null or s.last_checked_at is null))`;
 
@@ -57,8 +57,10 @@ export interface PricesOptions {
 
 export interface PricesAdmin {
   automatic: boolean; running: boolean; lastRunAt: string | null; problem: string | null; aiAvailable: boolean; aiReadyAt: string | null;
-  sources: { id: string; kind: PriceKind; name: string; url: string; enabled: boolean; position: number; lastCheckedAt: string | null; lastSuccessAt: string | null; problem: string | null }[];
-  items: (Awaited<ReturnType<typeof readItems>>[number]['item'] & { current: Price | null; held: HeldPrice[] })[];
+  sources: { id: string; kind: PriceKind; name: string; url: string; enabled: boolean; onHome: boolean; shortName: string; position: number; lastCheckedAt: string | null; lastSuccessAt: string | null; problem: string | null }[];
+  items: (Awaited<ReturnType<typeof readItems>>[number]['item'] & { current: Price | null; held: HeldPrice[];
+    /** Only for currencies: the newest live price of each bank. */
+    latest?: { sourceId: string; value: number; selling: number | null; asOf: string }[] })[];
 }
 interface HeldPrice {
   id: string; sourceName: string; sourceUrl: string | null; value: number; selling: number | null; asOf: string; previous: number | null; reason: 'first' | 'jump';
@@ -77,7 +79,7 @@ export function createPrices(config: Pick<Config, 'production'>, db: Db, ai: Ai 
   async function getAdmin(): Promise<PricesAdmin> {
     const [{ rows: [settings] }, { rows: sources }, items, { rows: held }] = await Promise.all([
       db.query(`select ${SETTINGS} from prices`),
-      db.query(`select id, kind, name, url, enabled, position, ${isoTime('last_checked_at')} as "lastCheckedAt", ${isoTime('last_success_at')} as "lastSuccessAt", problem
+      db.query(`select id, kind, name, coalesce(url, '') as url, enabled, on_home as "onHome", short_name as "shortName", position, ${isoTime('last_checked_at')} as "lastCheckedAt", ${isoTime('last_success_at')} as "lastSuccessAt", problem
         from price_sources order by array_position(array['currency', 'commodity', 'share'], kind), position, name, id`),
       readItems(db),
       db.query(`select v.item_id, v.id, s.name as "sourceName", s.url as "sourceUrl", v.value, v.selling, ${isoTime('v.as_of')} as "asOf", v.previous, v.reason
@@ -85,8 +87,8 @@ export function createPrices(config: Pick<Config, 'production'>, db: Db, ai: Ai 
     ]);
     return {
       ...settings, aiAvailable: ai !== null, aiReadyAt: ai ? settings.aiReadyAt : null, sources,
-      items: KINDS.flatMap((kind) => items.filter((i) => i.item.kind === kind)).map(({ item, price }) => (
-        { ...item, current: price, held: held.filter((h) => h.item_id === item.id).map(({ item_id: _, ...h }) => h) })),
+      items: KINDS.flatMap((kind) => items.filter((i) => i.item.kind === kind)).map(({ item, price, latest }) => (
+        { ...item, current: price, ...(item.kind === 'currency' ? { latest } : {}), held: held.filter((h) => h.item_id === item.id).map(({ item_id: _, ...h }) => h) })),
     };
   }
 
@@ -224,7 +226,7 @@ export function createPrices(config: Pick<Config, 'production'>, db: Db, ai: Ai 
     let aiWorks = ai !== null;
     for (const { kind, later } of parts) {
       const { rows: sources } = await db.query<Source>(
-        `select id, kind, name, url from price_sources s where enabled and kind = $2 and (not $3 or ${LATE}) order by position, name, id`, [today(clock()), kind, later]);
+        `select id, kind, name, url from price_sources s where enabled and url is not null and kind = $2 and (not $3 or ${LATE}) order by position, name, id`, [today(clock()), kind, later]);
       /** By item: whether an outlet had it, and why not. */
       const found = new Set<string>();
       const reasons = new Map<string, string>();
@@ -323,23 +325,27 @@ export function createPrices(config: Pick<Config, 'production'>, db: Db, ai: Ai 
       if (asked.name !== row.name || asked.code !== row.code || asked.unit !== row.unit) continue;
       const { value, selling, day } = readings.get(row.id)!;
       const at = [row.id, source.id];
-      const { rows: [last, before] } = await client.query<{ day: string; value: number; selling: number | null; saved_at: Date }>(
-        `select day::text as day, value, selling, saved_at from price_values where item_id = $1 and origin = $2 and status = 'live' order by day desc limit 2`, at);
-      if (last && day < last.day) continue;
+      const { rows: [last, before] } = await client.query<{ day: string; value: number; selling: number | null; by_hand: boolean }>(
+        `select day::text as day, value, selling, by_hand from price_values where item_id = $1 and origin = $2 and status = 'live' order by day desc limit 2`, at);
+      // What an admin typed for a day stays for that day.
+      if (last && (day < last.day || (day === last.day && last.by_hand))) continue;
+      const { rows: [seen] } = await client.query<{ at: Date | null }>(
+        `select max(case when by_hand then read_at else saved_at end) as at from price_values where item_id = $1 and origin = $2 and status = 'live'`, at);
+      const lastRead = seen!.at;
       // Nor does an older day replace a newer price that waits. A later try leaves alone whatever is there for today, also when it was rejected.
       const { rowCount: newer } = await client.query(
         `select 1 from price_values where item_id = $1 and origin = $2 and (status = 'held' and day > $3 or $4 and day >= $5) limit 1`, [...at, day, later, today(clock())]);
       if (newer) continue;
       const { rows: [no] } = await client.query<{ value: number; selling: number | null; saved_at: Date }>(
         `select value, selling, saved_at from price_values where item_id = $1 and origin = $2 and status = 'rejected' order by saved_at desc limit 1`, at);
-      if (no && no.value === value && no.selling === selling && (!last || no.saved_at > last.saved_at)) {
+      if (no && no.value === value && no.selling === selling && (!lastRead || no.saved_at > lastRead)) {
         refused.add(row.id);
         continue;
       }
       const jumps = (old: { value: number; selling: number | null } | undefined) => old !== undefined && (Math.abs(value / old.value - 1) > JUMP[source.kind]
         || (selling !== null && old.selling !== null && Math.abs(selling / old.selling - 1) > JUMP[source.kind]));
       const since = Math.max(mine.page_since.getTime(), row.meaning_since.getTime());
-      const reason = !last || last.saved_at.getTime() < since ? 'first' : jumps(last) || (last.day === day && jumps(before)) ? 'jump' : null;
+      const reason = !last || !lastRead || lastRead.getTime() < since ? 'first' : jumps(last) || (last.day === day && jumps(before)) ? 'jump' : null;
       const asOf = `${day}T00:00:00Z`;
       if (reason) {
         // The same numbers keep their id, so that an admin who looks at them right now can still decide. Other numbers never take it over.

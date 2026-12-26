@@ -28,7 +28,7 @@ test('004 keeps every existing video, like and comment', async () => {
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments') };
 
-  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
+  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
   assert.deepEqual(await migrate(url), []);
   const now = await read('content');
   assert.equal(now.length, 30);
@@ -74,7 +74,7 @@ test('009 keeps everything, guesses honest dates, and puts only unfinished YouTu
     insert into comments (content_id, author_id, author_name, body) select k.id, p.id, p.display_name, 'Hi' from content k, profiles p;`);
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments'), homepage: await read('homepage') };
-  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
+  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
   assert.deepEqual(await migrate(url), []);
 
   const now = await read('content');
@@ -166,7 +166,7 @@ test('011 deletes the samples and nothing else', async () => {
   const [before, kept] = [await counts(), await real()];
   assert.deepEqual([before.content, before.writers, before.terms, before.figures, kept.length], [2 + 39 + 2, 5, 21, 9 + 1 + 1, 3]);
 
-  assert.deepEqual(await migrate(url), ['011_no_samples.sql']);
+  assert.deepEqual(await migrate(url), ['011_no_samples.sql', '012_banks_on_home.sql']);
   assert.deepEqual(await migrate(url), []);
   assert.deepEqual(await counts(), { content: 3, writers: 1, terms: 1, figures: 2, figure_values: 1, likes: 4, comments: 4, article_terms: 1, article_figures: 1,
     // The real dollar, which the samples had put on some topics, is no sample.
@@ -205,5 +205,45 @@ test('011 on a new database', async () => {
   assert.deepEqual([home.draft.five, home.draft.topStoryId, home.draft.stage.videoId, home.draft.blocks.length], [[], null, null, 7]);
   assert.deepEqual(home.draft, home.published);
   assert.deepEqual((await pool.query(`select 1 from topics where intro <> ''`)).rows, []);
+  await pool.end();
+});
+
+test('012 puts the banks that are read on the homepage', async () => {
+  const { url, pool } = await ownDatabase('upgrade_banks', false);
+  await pool.query('create table schema_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())');
+  for (const name of ['001_auth', '002_app', '003_youtube', '004_editorial', '005_rates', '006_youtube_feed', '007_members', '008_views', '009_newsroom', '010_prices', '011_no_samples'].map((n) => `${n}.sql`)) {
+    const sql = readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    await pool.query(sql);
+    await pool.query('insert into schema_migrations (name, checksum) values ($1, $2)', [name, createHash('sha256').update(sql).digest('hex')]);
+  }
+  await pool.query(`update price_sources set enabled = kind = 'share' or name = 'Dashen Bank'`);
+  // What was read, and what was typed: a known name in other capitals, one without a bank in two spellings, and the other kinds.
+  await pool.query(`
+    insert into price_values (item_id, source_id, value, selling, day, as_of, status, reason, saved_at)
+      select i.id, s.id, x.value, x.value + 1, x.day::date, x.day::timestamptz, x.status, case when x.status = 'held' then 'first' end, '2026-02-01Z'
+      from (values ('USD', 10, '2026-01-01', 'live'), ('USD', 11, '2026-01-02', 'live'), ('EUR', 12, '2026-01-02', 'live'), ('GBP', 13, '2026-01-02', 'held'), ('AED', 14, '2026-01-05', 'held')) as x (code, value, day, status)
+        join price_items i on i.code = x.code, price_sources s where s.name = 'Dashen Bank';
+    insert into price_values (item_id, typed_name, typed_url, value, selling, day, as_of, status, saved_at)
+      select i.id, x.name, x.url, x.value, x.selling, x.day::date, x.day::timestamptz, 'live', x.day::timestamptz
+      from (values ('USD', ' DASHEN bank', null, 20, 21, '2026-01-02'), ('USD', 'National Bank', 'https://nbe.example/', 22, null, '2026-01-03'), ('EUR', 'national bank ', null, 23, 24, '2026-01-02'),
+        ('GBP', 'Dashen Bank', null, 25, 26, '2026-01-02'), ('AED', 'Dashen Bank', null, 27, 28, '2026-01-02'), ('KES', 'Other source', null, 1, 2, '2026-01-04'),
+        ('GOLD', 'Dashen Bank', 'https://gold.example/', 30, null, '2026-01-02'), ('TELE', 'The exchange', null, 31, null, '2026-01-02')) as x (code, name, url, value, selling, day)
+        join price_items i on i.code = x.code`);
+  const others = async () => (await pool.query(`select v.id, v.source_id, v.typed_name, v.typed_url, v.value, v.selling, v.day::text, v.as_of, v.status, v.saved_at from price_values v join price_items i on i.id = v.item_id where i.kind <> 'currency' order by v.value`)).rows;
+  const [unchanged, ids] = [await others(), (await pool.query('select id from price_values where typed_name is not null order by id')).rows];
+  assert.deepEqual(await migrate(url), ['012_banks_on_home.sql']);
+  assert.deepEqual((await pool.query('select name, on_home, short_name from price_sources order by kind, position')).rows.map(Object.values),
+    [['Bank of Abyssinia', false, ''], ['Dashen Bank', true, ''], ['National Bank', true, ''], ['Other source', true, ''], ['Ethiopian Stock Market', false, '']]);
+  assert.deepEqual((await pool.query(`select i.code, s.name, v.value, v.day::text as day, v.status, v.by_hand, v.read_at is not null as over, v.typed_url
+      from price_values v join price_items i on i.id = v.item_id join price_sources s on s.id = v.source_id order by i.position, v.value`)).rows.map(Object.values), [
+    ['USD', 'Dashen Bank', 10, '2026-01-01', 'live', false, false, null], ['USD', 'Dashen Bank', 20, '2026-01-02', 'live', true, true, null], ['USD', 'National Bank', 22, '2026-01-03', 'live', true, false, 'https://nbe.example/'],
+    ['EUR', 'Dashen Bank', 12, '2026-01-02', 'live', false, false, null], ['EUR', 'National Bank', 23, '2026-01-02', 'live', true, false, null],
+    ['GBP', 'Dashen Bank', 25, '2026-01-02', 'live', true, false, null],
+    ['AED', 'Dashen Bank', 14, '2026-01-05', 'held', false, false, null], ['AED', 'Dashen Bank', 27, '2026-01-02', 'live', true, false, null],
+    ['KES', 'Other source', 1, '2026-01-04', 'live', true, false, null]]);
+  assert.deepEqual((await pool.query('select id from price_values where by_hand order by id')).rows, ids, 'every typed price is still there');
+  assert.deepEqual(await others(), unchanged);
+  assert.deepEqual((await pool.query('select name, url, enabled, position from price_sources where url is null order by position')).rows.map(Object.values), [['National Bank', null, true, 3], ['Other source', null, true, 4]]);
+  await assert.rejects(pool.query(`update price_sources set on_home = true where kind = 'share'`), { code: '23514' });
   await pool.end();
 });
