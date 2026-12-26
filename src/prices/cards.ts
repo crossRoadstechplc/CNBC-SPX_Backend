@@ -1,6 +1,7 @@
 // Pages without tables that give each currency a card of its own: "USD/ETB  Cash  162.10 / 165.30  Effective date: Dec 25, 2026".
 // The pair says which currency it is and that the price is in birr, the first number is buying and the second selling.
 import { currencyProblem, findInTables, NOT_NOW, type Result, type Wanted } from './find.ts';
+import { findUnderLabel } from './labels.ts';
 import { checkDay, datesIn, numberIn, unitOf, type Page } from './page.ts';
 
 /** Longer than any card, and too short to reach far into the text behind the last one. */
@@ -76,8 +77,8 @@ function findInCards(page: Page, item: Wanted, now: string): Result | null {
   return first.result;
 }
 
-/** Without AI: in the tables, and for a currency that no table gives, in cards. */
+/** Without AI: in the tables, and for what no table gives, a currency in cards and a commodity under a label. */
 export function findPrice(page: Page, item: Wanted, now: string): Result | null {
   const inTables = findInTables(page, item, now);
-  return inTables && !('unclear' in inTables) ? inTables : findInCards(page, item, now) ?? inTables;
+  return inTables && !('unclear' in inTables) ? inTables : findInCards(page, item, now) ?? findUnderLabel(page, item, now) ?? inTables;
 }

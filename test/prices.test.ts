@@ -260,6 +260,14 @@ test('a page with cards needs no AI, also for what is wrong or missing on it', a
   assert.equal(robot.prompts.length, 1);
 });
 
+test('a commodity under its label needs no AI', async () => {
+  await addSource(ONE, { kind: 'commodity' });
+  await addItem('', { kind: 'commodity', name: 'Gold 24 Karat', unit: 'birr per gram' });
+  net.pages.set(ONE, { body: '<h1>Gold today</h1><div>24 Karat (ETB per gram)</div><div>18,000.50</div>' });
+  assert.equal((await run()).items[0]!.held[0]!.value, 18000.5);
+  assert.equal(robot.prompts.length, 0);
+});
+
 test('after the AI has refused, it is not asked before its time, not by the newsroom\'s own note either', async () => {
   await Promise.all([addSource(ONE, { kind: 'commodity' }), addSource(TWO, { kind: 'commodity' })]);
   await addItem('GOLD', { kind: 'commodity', name: 'Gold', unit: '' });

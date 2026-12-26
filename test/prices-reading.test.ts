@@ -223,3 +223,34 @@ test('the AI is not asked when no answer could count', () => {
   for (const html of ['<p>USD</p><p>162.1</p><p>165.3</p>', '<p>US dollar: buying 162.1 birr, selling 165.3 birr</p>', `<p>USD</p>${'<p>Menu</p>'.repeat(100)}<p>USD 162.1 165.3</p>`]) assert.equal(can(html, usd), true, html);
   assert.deepEqual([can('<p>Gold rose by 2% to 2,650</p>', gold), can('<p>Gold rose by 2%</p>', gold)], [true, false]);
 });
+
+test('a commodity under its label, with the heading of the page', () => {
+  const gram = (name: string, unit = 'birr per gram') => good('', name, unit);
+  const page = (labels: string[], heading = 'Gold Price in Example Town', day = 'Dec 24, 2026') => `<title>Example</title><nav><a>24 Karat (ETB per gram)</a></nav><div>Menu</div><h1>${heading}</h1>
+    <p>One price a day. Price day: ${day}</p>${labels.map((l) => l.split('|').map((x) => `<div><span>${x}</span></div>`).join('')).join('')}
+    ${table(row('Karat', 'Purity', 'ETB per gram'), row('24', '99.9', '18,000.50'), row('22', '91.6', '16,500'))}<p>A gram of 24 karat gold is the purest.</p>`;
+  const birr = '24 Karat (ETB per gram)|18,000.50';
+  const usd = '24 Karat (USD per gram)|111.20';
+  const ok = price(18000.5, null, '2026-12-24');
+  for (const name of ['24 Karat', 'Gold 24 Karat', '24 Karat Gold']) assert.deepEqual(find(page([usd, birr]), gram(name)), ok, name);
+  assert.deepEqual(find(page([birr, usd]), gram('Gold 24 Karat', 'USD per gram')), price(111.2, null, '2026-12-24'));
+  for (const label of ['24 Karat (ETB per gram) 18,000.50', '24 Karat ETB/g: 18,000.50', '24 Karat, birr per gram|18,000.50 ETB', 'Gold 24 Karat (ETB/gram):|18,000.50']) assert.deepEqual(find(page([label]), gram('Gold 24 Karat')), ok, label);
+  assert.deepEqual(find(page([birr, birr]), gram('24 Karat')), ok, 'the same twice');
+  assert.deepEqual(find(page(['GOLD (USD per ounce)|2,650']), good('GOLD', 'Fine gold', 'USD per ounce')), price(2650, null, '2026-12-24'), 'by its code');
+
+  const [gold, heavy] = [gram('Gold 24 Karat'), gram('Gold 22 Karat')];
+  for (const [why, html, item] of [
+    ['only another unit', page([usd]), gold], ['another amount', page(['24 Karat (ETB per ounce)|18,000.50']), gold], ['no amount', page(['24 Karat (ETB)|18,000.50']), gold],
+    ['no unit', page(['24 Karat|18,000.50']), gold], ['for 10 grams', page(['24 Karat (ETB per 10 gram)|18,000.50']), gold], ['two units', page(['24 Karat (ETB per gram, USD per gram)|18,000.50']), gold],
+    ['another karat', page([birr]), heavy], ['just gold', page([birr]), gram('Gold')], ['the heading is about silver', page([birr], 'Silver Price'), gold],
+    ['a word too many', page(['24 Karat coins (ETB per gram)|18,000.50']), gold], ['the unit of the item is not full', page([birr]), gram('Gold 24 Karat', 'birr')],
+    ['yesterday', page(['24 Karat yesterday (ETB per gram)|18,000.50']), gold], ['below yesterday', page([`Yesterday|${birr}`]), gold], ['highest', page(['24 Karat high (ETB per gram)|18,000.50']), gold],
+    ['a menu', page([]), gold], ['a share', page([birr]), { ...gold, kind: 'share' }],
+    ...['+12.50', '-3', '1.2%', '18,000 - 18,100', 'about 5', '0', '$18,000.50', 'Read more'].map((n) => [n, page([`24 Karat (ETB per gram)|${n}`]), gold] as const),
+  ] as [string, string, Wanted][]) assert.equal(find(html, item), null, why);
+  assert.deepEqual(find(page([birr, '22 Karat (ETB per gram)|16,500']), heavy), price(16500, null, '2026-12-24'));
+  wrong(find(page([birr, '24 Karat (ETB per gram)|18,100']), gold), /twice/);
+  wrong(find(page([birr], 'Gold Price', 'Dec 1, 2026'), gold), /old \(2026-12-01\)/);
+  // A table that has the item goes first.
+  assert.deepEqual(find(page([birr]) + table(row('Name', 'Price'), row('Gold 24 Karat (ETB/g)', '17,000')), gold), price(17000, null, '2026-12-24'));
+});

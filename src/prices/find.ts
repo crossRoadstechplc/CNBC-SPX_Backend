@@ -12,7 +12,7 @@ export type Result = { price: Reading } | { unclear: true } | { wrong: string };
 
 /** Codes that are also ordinary words are left out. */
 const CURRENCIES = new Set(Intl.supportedValuesOf('currency').filter((c) => !['ALL', 'TOP', 'TRY', 'CUP', 'ETB'].includes(c)));
-const words = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\bs\.? ?c\.?$|\bshare company$/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const words = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\bs\.? ?c\.?$|\bshare company$/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const inOrder = (text: string) => words(text).split(' ').sort().join(' ');
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const wholeCode = (code: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escaped(code)}(?![\\p{L}\\p{N}])`, 'u');

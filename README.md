@@ -269,6 +269,8 @@ manages outlets and items in `/admin/prices`.
   a newer day. Deleting an outlet also deletes what it said; switching it off keeps that.
 - **Outlets** follow the same rules as those of the newsroom: https only, `robots.txt`, no private addresses. "Ethiopian Stock Market" starts switched off: its terms ask
   for permission first. Commodities have no outlet yet.
+- **Prices under a label.** A commodity can also stand right under its label, such as "24 Karat (ETB per gram)" and then "18,000.50". The label needs money and amount as in the item's unit. The page's
+  heading may complete the name, so an item "Gold 24 Karat" with the unit "birr per gram" is found on a page about gold.
 - **Pages with cards.** Besides tables, a page can give each currency a card such as "USD/ETB, Cash, 162.10 / 165.30, Effective date: Dec 25, 2026" (buying / selling), like
   the bank pages `https://exchange.et/banks/<bank>/today`. Their data is under CC BY 4.0, which asks for the credit, so put it in the outlet's name: "Awash Bank, exchange.et".
   Use only these pages: `robots.txt` closes the site's API to automatic readers, and its free plan is not for commercial use.

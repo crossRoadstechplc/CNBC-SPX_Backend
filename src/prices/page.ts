@@ -8,7 +8,8 @@ const MAX_COLUMNS = 60;
 export interface Line { text: string; table: boolean }
 export interface Row { cells: string[]; line: number }
 export interface Table { title: string; rows: Row[] }
-export interface Page { lines: Line[]; tables: Table[] }
+/** `about`: the title and the main heading, so what the whole page is about. */
+export interface Page { lines: Line[]; tables: Table[]; about: string }
 
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'em', 'font', 'i', 'img', 'label', 'mark', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'wbr']);
 
@@ -22,12 +23,13 @@ interface OpenTable {
 }
 
 export function readPage(html: string): Page {
-  const page: Page = { lines: [], tables: [] };
+  const page: Page = { lines: [], tables: [], about: '' };
   const open: OpenTable[] = [];
   let line = '';
   /** The heading right before a table is its title. */
   let heading = '';
   let inScript = false;
+  let titleAt = 0;
 
   const clean = (text: string, max: number) => oneLine(decodeEntities(text), max);
   const flush = (isHeading = false) => {
@@ -78,6 +80,12 @@ export function readPage(html: string): Page {
       inScript = !close;
       continue;
     }
+    if (name === 'title') {
+      // The reader of tags leaves its text out, because it is not on the page itself.
+      if (!close) titleAt = token.end;
+      else if (!page.about) page.about = clean(html.slice(titleAt, token.start), 300);
+      continue;
+    }
     if (name === 'table') {
       if (close) {
         if (t) {
@@ -96,7 +104,10 @@ export function readPage(html: string): Page {
     if (!t) {
       // A space, so that a footnote or a second number never grows onto the first one.
       if (INLINE.has(name)) line += ' ';
-      else flush(close && /^h[1-6]$/.test(name));
+      else {
+        if (close && name === 'h1') page.about += ` ${clean(line, 300)}`;
+        flush(close && /^h[1-6]$/.test(name));
+      }
       continue;
     }
     if (name === 'caption') {
@@ -146,6 +157,23 @@ export const unitOf = (text: string): Unit => ({
   money: MONEY.find(([, words]) => words.test(text))?.[0] ?? null, per: PER.find(([, words]) => words.test(text))?.[0] ?? null });
 /** False only when both say something and it is not the same. */
 export const sameUnit = (a: Unit, b: Unit) => (!a.money || !b.money || a.money === b.money) && (!a.per || !b.per || a.per === b.per);
+
+/** The unit when a text is nothing but one, with both the money and the amount: "ETB per gram", but not "ETB" or "ETB per 100 grams". */
+export function onlyUnit(text: string): Unit | null {
+  let rest = text;
+  const take = (list: [string, RegExp][]) => {
+    const kinds = new Set<string>();
+    for (const [kind, pattern] of list) {
+      if (!pattern.test(rest)) continue;
+      kinds.add(kind);
+      rest = rest.replace(new RegExp(pattern.source, `g${pattern.flags}`), ' ');
+    }
+    return kinds.size === 1 ? [...kinds][0]! : null;
+  };
+  const money = take(MONEY);
+  const per = take(PER);
+  return money && per && !/[\p{L}\p{N}%]/u.test(rest.replace(/\b(per|an?|in|us|troy|metric)\b/gi, ' ')) ? { money, per } : null;
+}
 
 /** A cell that holds one number and at most a unit. A percent or anything with a sign is a change and not a price. */
 export function numberIn(cell: string): { value: number; words: string } | null {
