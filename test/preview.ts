@@ -14,7 +14,7 @@ import { createPrices } from '../src/prices/prices.ts';
 import { createRates } from '../src/rates.ts';
 import { applySuperAdmins } from '../src/members.ts';
 import { createYouTubeFeed } from '../src/youtube-feed.ts';
-import { addSamples } from '../src/samples/add.ts';
+import { addSamples } from './samples/add.ts';
 import { databaseUrl, PREVIEW, requireLocal, startDatabase, stopDatabase } from './database.ts';
 import { addWaiting, startFakeNewsroom } from './fake-newsroom.ts';
 import { addPrices, startFakePrices } from './fake-price-outlets.ts';

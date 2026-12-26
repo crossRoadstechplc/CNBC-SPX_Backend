@@ -1,18 +1,15 @@
 // The homepage and the temporary content, in a database of their own.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mock, after, before, test } from 'node:test';
 
-import { addSamples, ARTICLES, DAYS } from '../src/samples/add.ts';
-import { VIDEO_TOPICS } from '../src/samples/lists.ts';
+import { addSamples, ARTICLES, DAYS } from './samples/add.ts';
+import { VIDEO_TOPICS } from './samples/lists.ts';
 import { Caller, cleanUp, member, ownDatabase, rejects, startServer, youtubeInput, type TestServer } from './helpers.ts';
 
 let server: TestServer;
-let url: string;
 let admin: Caller, visitor: Caller;
 before(async () => {
   const own = await ownDatabase('homepage');
-  url = own.url;
   server = await startServer({}, {}, own.pool);
   admin = await member(server, 'Admin', { admin: true });
   visitor = new Caller(server);
@@ -218,15 +215,6 @@ test('deleting samples also removes the file of an uploaded sample video', async
   assert.equal((await visitor.send('GET', link)).status, 200);
   assert.deepEqual(await admin.call('DELETE', '/api/admin/samples'), { deleted: 1 });
   assert.equal((await visitor.send('GET', link)).status, 404);
-});
-
-test('the command adds the samples, with a dry run first', async () => {
-  const run = (...args: string[]) => execFileSync(process.execPath, ['src/add-samples.ts', ...args], { encoding: 'utf8', env: { ...process.env, DATABASE_URL: url } });
-  assert.match(run('--dry-run'), /nothing was changed[^]*39 articles|nothing was changed[^]*38 articles/);
-  assert.equal((await admin.call('GET', '/api/admin/samples')).count, 0);
-  assert.match(run(), /^Done:/);
-  assert.match(run(), /0 articles, 0 words, 0 figures, 0 writers/);
-  assert.throws(() => run('--dryrun'), 'a mistyped option must not start a real run');
 });
 
 test('the sample texts are complete and clearly marked', () => {

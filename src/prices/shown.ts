@@ -7,6 +7,7 @@ export const KINDS = ['currency', 'commodity', 'share'] as const satisfies Price
 /** After this many days an outlet's price only counts when nobody has a newer one. */
 const FRESH_DAYS = 3;
 export const ON_HOME = 5;
+export const NOT_FOUND = 'Not found in any outlet.';
 
 export interface Price {
   sourceId: string | null; sourceName: string; sourceUrl: string | null;
@@ -18,7 +19,11 @@ interface NewestRow extends Omit<Price, 'changePercent'> { itemId: string; enabl
 /** Every item of the site with the price that is shown and those of the other outlets. */
 export async function readItems(db: Pick<Db, 'query'>, where = 'true', values: unknown[] = []) {
   const { rows: items } = await db.query<ItemRow>(
-    `select id, kind, name, code, unit, decimals, position, on_home as "onHome", visible, problem from price_items i where ${where} order by position, name, id`, values);
+    // An item that only ever got prices by hand is not expected in an outlet, so that is no problem.
+    `select id, kind, name, code, unit, decimals, position, on_home as "onHome", visible,
+       case when problem = '${NOT_FOUND}' and exists (select 1 from price_values where item_id = i.id)
+         and not exists (select 1 from price_values where item_id = i.id and source_id is not null) then null else problem end as problem
+     from price_items i where ${where} order by position, name, id`, values);
   if (!items.length) return [];
   const { rows: newest } = await db.query<NewestRow>(
     `select o.item as "itemId", o.source as "sourceId", coalesce(o.name, v.typed_name) as "sourceName", coalesce(o.url, v.typed_url) as "sourceUrl", o.enabled,

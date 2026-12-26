@@ -8,7 +8,7 @@ import { loadRatesUrl } from '../src/config.ts';
 import type { Db } from '../src/db.ts';
 import { migrate } from '../src/migrations.ts';
 import { createRates } from '../src/rates.ts';
-import { addSamples, sampleId } from '../src/samples/add.ts';
+import { addSamples, sampleId } from './samples/add.ts';
 import { ratesAnswer, startFakeRates } from './fake-rates.ts';
 import { Caller, cleanUp, member, ownDatabase, rejects, startServer, type TestServer } from './helpers.ts';
 
@@ -231,7 +231,7 @@ test('the automatic dollar can be arranged but not filled or removed by hand', a
   assert.equal((await official()).length, 1);
 });
 
-/** What the first version of add-samples wrote about its invented dollar, in one transaction as it did. */
+/** What the first version of add-samples wrote about its invented dollar, in one transaction as it did. The article is real, so it outlives migration 011. */
 async function oldSampleDollar(on: Db) {
   const id = sampleId('figure-dollar');
   const article = sampleId('article-old');
@@ -239,7 +239,7 @@ async function oldSampleDollar(on: Db) {
   await client.query('begin');
   await client.query(`insert into figures (id, name, market_group, unit, decimals, source, position, on_board, is_sample) values ($1, 'US dollar', 'currency', 'ETB', 2, 'Sample data', 10, true, true)`, [id]);
   await client.query('insert into figure_values (figure_id, as_of, value) values ($1, now(), 99.73)', [id]);
-  await client.query(`insert into content (id, kind, topic, title, summary, body, visibility, is_sample) values ($1, 'news', 'economics', 'Old', 's', 'b', 'public', true)`, [article]);
+  await client.query(`insert into content (id, kind, topic, title, summary, body, visibility, is_sample) values ($1, 'news', 'economics', 'Old', 's', 'b', 'public', false)`, [article]);
   await client.query('insert into article_figures (article_id, figure_id, position) values ($1, $2, 1)', [article, id]);
   await client.query(`insert into topic_figures (topic, figure_id, position) values ('economics', $1, 1) on conflict do nothing`, [id]);
   await client.query('commit');
@@ -260,7 +260,7 @@ for (const order of ['before', 'after'] as const) {
         }
       }
       const article = await oldSampleDollar(own.pool);
-      if (order === 'before') assert.deepEqual(await migrate(own.url), ['005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql']);
+      if (order === 'before') assert.deepEqual(await migrate(own.url), ['005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
       await createRates({ ratesUrl: fake.url }, own.pool).refresh();
       const site = await startServer({ RATES_URL: fake.url }, {}, own.pool);
       const guest = new Caller(site);

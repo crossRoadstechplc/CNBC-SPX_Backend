@@ -13,7 +13,7 @@ import { canAnswer, pageText, PRICES_SYSTEM, pricesAnswer, pricesPrompt, verify 
 import { findPrice, hasCards } from './cards.ts';
 import type { PriceKind, Reading, Wanted } from './find.ts';
 import { readPage, today } from './page.ts';
-import { KINDS, readItems, type Price } from './shown.ts';
+import { KINDS, NOT_FOUND, readItems, type Price } from './shown.ts';
 import { dueAt, inAnHour, laterOrTomorrow, tomorrow, whatIsDue } from './times.ts';
 
 const SOON_MS = 30_000;
@@ -25,7 +25,6 @@ const RETRY_MS = 10 * 60_000;
 const LONGEST_MS = 24 * 3_600_000;
 /** What may change at once without a person, in parts of the last price. */
 const JUMP: Record<PriceKind, number> = { currency: 0.1, commodity: 0.15, share: 0.15 };
-const NOT_FOUND = 'Not found in any outlet.';
 
 const SETTINGS = `automatic, coalesce(running_until > now(), false) as running, ${isoTime('last_run_at')} as "lastRunAt",
   -- A reached limit is no problem any more once the AI accepts requests again.

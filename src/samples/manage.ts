@@ -1,4 +1,4 @@
-// Temporary content. Everything here goes by the is_sample mark, which editors can also set or remove themselves.
+// Items marked as a sample. Everything here goes by the is_sample mark, which editors can also set or remove themselves.
 import { transaction, type Db } from '../db.ts';
 
 const TABLES = ['content', 'figures', 'terms', 'writers'] as const;

@@ -1,8 +1,8 @@
-// Adds the temporary content. Running it again adds only what is missing and never changes a row that is there.
+// Invented content for the tests and the preview. It is no part of the server. Running it again adds only what is missing and never changes a row that is there.
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 
-import { transaction, type Db } from '../db.ts';
+import { transaction, type Db } from '../../src/db.ts';
 import { LEARN } from './learn.ts';
 import { DOLLAR, FIGURES, FIVE, TERMS, TOPIC_FIGURES, VIDEO_TOPICS, WRITERS, type SampleArticle } from './lists.ts';
 import { NEWS_A } from './news-a.ts';

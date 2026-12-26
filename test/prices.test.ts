@@ -607,7 +607,7 @@ test('only for admins, and everything is checked', async () => {
 
   const item = { kind: 'share', name: 'Company', code: 'tele', unit: 'birr', decimals: 2, onHome: true, visible: true };
   await call('POST', '/items', item);
-  await rejects(call('POST', '/items', { ...item, name: 'Else' }), 'invalid', /already has that code/);
+  await rejects(call('POST', '/items', { ...item, name: 'Else' }), 'invalid', /^"Company" is already in the list\. You can type a price there\.$/);
   await rejects(call('POST', '/items', { ...item, code: '', name: 'company' }), 'invalid', /already in the list/);
   for (const over of [{ code: 'A B' }, { code: 'X'.repeat(13) }, { decimals: 7 }, { decimals: 1.5 }, { name: '' }, { unit: 'x'.repeat(31) }, { id: missing }]) {
     await rejects(call('POST', '/items', { ...item, name: 'New', code: 'NEW', ...over }), 'invalid');
@@ -647,6 +647,63 @@ test('only for admins, and everything is checked', async () => {
   assert.throws(() => createPrices({ production: true }, pool, null, { web: {} }), /Stand-ins/);
 });
 
+test('an item and its price in one step', async () => {
+  const base = { code: '', unit: 'birr', decimals: 2, onHome: true, visible: true };
+  const price = { value: 160, sourceName: 'The bank', asOf: day() };
+  const made: string[] = [];
+  for (const [kind, over] of [['currency', { selling: 163 }], ['commodity', { sourceUrl: 'https://goods.example/' }], ['share', {}]] as const) {
+    const answer = await admin.send('POST', '/api/admin/prices/items', { ...base, kind, name: 'New One', code: 'new1', price: { ...price, ...over } });
+    assert.equal(answer.status, 200);
+    assert.deepEqual(Object.keys(answer.data), ['id']);
+    made.push(answer.data.id);
+  }
+  const markets = await visitor.call('GET', '/api/prices');
+  assert.deepEqual(markets.map((m: any) => [m.kind, m.items[0].id, m.items[0].price.value, m.items[0].price.selling, m.items[0].price.sourceName, m.items[0].price.sourceUrl]), [
+    ['currency', made[0], 160, 163, 'The bank', null], ['commodity', made[1], 160, null, 'The bank', 'https://goods.example/'], ['share', made[2], 160, null, 'The bank', null]]);
+
+  // A wrong price leaves nothing behind, whether its form or its sense is wrong.
+  const names = async () => (await call('GET', '')).items.map((i: any) => i.name);
+  const share = { ...base, kind: 'share', name: 'Other', code: 'OTHER' };
+  await rejects(call('POST', '/items', { ...share, price: { ...price, selling: 163 } }), 'invalid', /Only currencies have a selling price/);
+  await rejects(call('POST', '/items', { ...share, kind: 'currency', price: { ...price, selling: 150 } }), 'invalid', /higher than selling/);
+  for (const over of [{ value: 0 }, { value: '5' }, { asOf: at(-2) }, { sourceName: '' }, { sourceUrl: 'http://x.example' }, { x: 1 }]) {
+    await rejects(call('POST', '/items', { ...share, price: { ...price, ...over } }), 'invalid');
+  }
+  assert.deepEqual(await names(), ['New One', 'New One', 'New One']);
+
+  // Already there: by code, or by name when one of the two has no code.
+  await rejects(call('POST', '/items', { ...share, code: 'NEW1', price }), 'invalid', /"New One" is already in the list\. You can type a price there/);
+  for (const name of ['new one', 'NewOne', ' NEW  one ']) await rejects(call('POST', '/items', { ...share, name, code: '', price }), 'invalid', /already in the list/);
+  await rejects(call('POST', '/items', { ...share, name: 'new one', price }), 'invalid', /already in the list/);
+  assert.equal((await names()).length, 3);
+  await call('POST', '/items', { ...share, name: 'NewOne', code: 'NEW2' });
+  await call('POST', '/items', { ...share, name: 'Without', code: '' });
+
+  // Look-alikes from before can still be changed. A price does not belong in that address.
+  await pool.query(`insert into price_items (kind, name, code, unit) values ('share', 'With  Out', '', 'birr')`);
+  const twin = (await call('GET', '')).items.find((i: any) => i.name === 'With  Out');
+  await call('PUT', `/items/${twin.id}`, { ...share, name: 'With  Out', code: '', unit: 'USD' });
+  await rejects(call('PUT', `/items/${twin.id}`, { ...share, name: 'With  Out', code: '', price }), 'invalid');
+});
+
+test('an item that only gets prices by hand is not reported as missing', async () => {
+  const [source, item, other, bare] = [await addSource(), await addItem('XOF'), await addItem('EUR'), await addItem('KES')];
+  await addLive(item, null, 5, 1);
+  await addLive(other, null, 188, 1);
+  await addLive(other, source, 187, 2);
+  net.pages.set(ONE, { body: oneTable(day(), [['GBP', 200, 204]]) });
+  const problems = async () => Object.fromEntries((await run()).items.map((i) => [i.code, i.problem]));
+  assert.deepEqual(await problems(), { XOF: null, EUR: 'Not found in any outlet.', KES: 'Not found in any outlet.' });
+  assert.equal(robot.prompts.length, 0, 'the page does not name it, so the AI is not asked');
+  await call('POST', `/items/${bare}/value`, { value: 1.2, sourceName: 'Me', asOf: day() });
+  assert.equal((await call('GET', '')).items.find((i: any) => i.id === bare).problem, null, 'at once, not only after the next round');
+
+  // Once an outlet has it, that price waits and the one by hand stays.
+  net.pages.set(ONE, { body: oneTable(day(), [['XOF', 6, 6.2]]) });
+  const found = (await run()).items.find((i) => i.id === item)!;
+  assert.deepEqual([found.current!.value, found.held.map((h) => h.value)], [5, [6]]);
+});
+
 test('what the migration brings', async () => {
   const own = await ownDatabase('prices_seed');
   try {
@@ -681,7 +738,7 @@ test('the practice outlets of the preview work', async () => {
     const status = await run(one);
     assert.equal(status.problem, null);
     assert.deepEqual(held(status), waiting);
-    assert.deepEqual(status.items.filter((i) => i.problem).map((i) => i.code), ['KES', 'GOLD', 'SIDAX']);
+    assert.deepEqual(status.items.filter((i) => i.problem).map((i) => i.code), ['KES', 'SIDAX'], 'gold is only typed by hand');
     assert.equal(status.items.find((i) => i.code === 'WHEAT')!.current!.asOf.slice(0, 10), day(), 'found by the AI');
     stand.jumps = true;
     assert.ok(held(await run(one)).length > 15);

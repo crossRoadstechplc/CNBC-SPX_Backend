@@ -31,6 +31,7 @@ const typedInput = z.strictObject({
   asOf: z.union([z.iso.datetime({ offset: true }), z.iso.date()], { error: WHEN }).transform((v) => new Date(v))
     .refine((d) => d.getTime() > Date.UTC(1990, 0, 1), { error: WHEN }).refine((d) => daysBetween(today(d.getTime()), today()) >= 0, { error: 'That day has not come yet.' }),
 });
+const newItemInput = itemInput.extend({ price: typedInput.optional() });
 const orderInput = z.strictObject({ kind, ids: ids(1000, 'The list is too long.') });
 const heldInput = z.strictObject({ ids: ids(1000, 'The list is too long.').refine((list) => list.length > 0, { error: 'Please choose a price.' }) });
 
@@ -110,12 +111,38 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
     if (row!.n >= ON_HOME) throw new ApiError('invalid', `At most ${ON_HOME} of a kind can be on the homepage. Please take another one off first.`);
   };
   router.put('/prices/items/order', body, order('price_items'));
+  /** Two items for one thing would share its prices between them. Names count without their spaces, except when both have a code of their own. */
+  const checkNew = async (client: Pick<Db, 'query'>, i: z.output<typeof itemInput>) => {
+    const { rows: [same] } = await client.query<{ name: string }>(
+      `select name from price_items where kind = $1 and ($2 <> '' and upper(code) = $2 or lower(name) = lower($3)
+         or ($2 = '' or code = '') and regexp_replace(lower(name), '\\s', '', 'g') = regexp_replace(lower($3), '\\s', '', 'g')) limit 1`, [i.kind, i.code, i.name]);
+    if (same) throw new ApiError('invalid', `"${same.name}" is already in the list. You can type a price there.`);
+  };
+  /** A price by hand is live at once, and replaces the one by hand of the same day. */
+  const saveTyped = async (client: Pick<Db, 'query'>, id: string, itemKind: string, input: z.output<typeof typedInput>) => {
+    const selling = input.selling ?? null;
+    if (itemKind !== 'currency' && selling !== null) throw new ApiError('invalid', 'Only currencies have a selling price.');
+    const problem = itemKind === 'currency' ? currencyProblem(input.value, selling) : null;
+    if (problem) throw new ApiError('invalid', `Please check the numbers: ${problem}.`);
+    await client.query(
+      `insert into price_values (item_id, typed_name, typed_url, value, selling, day, as_of, status) values ($1, $2, $3, $4, $5, $6, $7, 'live')
+       on conflict (item_id, origin, day) where status = 'live' do update set typed_name = excluded.typed_name, typed_url = excluded.typed_url,
+         value = excluded.value, selling = excluded.selling, as_of = excluded.as_of, saved_at = now()`,
+      [id, input.sourceName, input.sourceUrl ?? null, input.value, selling, today(input.asOf.getTime()), input.asOf]);
+  };
   router.post('/prices/items', body, json(async (req) => {
-    const i = parse(itemInput, req.body);
-    if (i.onHome) await checkHome(db, i.kind, null);
-    await db.query(
-      `insert into price_items (kind, name, code, unit, decimals, on_home, visible, position)
-       select $1, $2, $3, $4, $5, $6, $7, coalesce(max(position), 0) + 1 from price_items where kind = $1`, [i.kind, i.name, i.code, i.unit, i.decimals, i.onHome, i.visible]);
+    const { price, ...i } = parse(newItemInput, req.body);
+    // Both or neither: a wrong price leaves no item behind.
+    return transaction(db, async (client) => {
+      await checkNew(client, i);
+      if (i.onHome) await checkHome(client, i.kind, null);
+      const { rows: [item] } = await client.query<{ id: string }>(
+        `insert into price_items (kind, name, code, unit, decimals, on_home, visible, position)
+         select $1, $2, $3, $4, $5, $6, $7, coalesce(max(position), 0) + 1 from price_items where kind = $1 returning id`,
+        [i.kind, i.name, i.code, i.unit, i.decimals, i.onHome, i.visible]);
+      if (price) await saveTyped(client, item!.id, i.kind, price);
+      return { id: item!.id };
+    });
   }));
   router.put('/prices/items/:id', body, json(async (req) => {
     const id = idOf(req.params.id, 'item');
@@ -137,18 +164,10 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
   router.post('/prices/items/:id/value', body, json(async (req) => {
     const id = idOf(req.params.id, 'item');
     const input = parse(typedInput, req.body);
-    const selling = input.selling ?? null;
     await transaction(db, async (client) => {
       const { rows: [item] } = await client.query<{ kind: string }>('select kind from price_items where id = $1 for update', [id]);
       if (!item) throw new ApiError('not_found', 'This item no longer exists.');
-      if (item.kind !== 'currency' && selling !== null) throw new ApiError('invalid', 'Only currencies have a selling price.');
-      const problem = item.kind === 'currency' ? currencyProblem(input.value, selling) : null;
-      if (problem) throw new ApiError('invalid', `Please check the numbers: ${problem}.`);
-      await client.query(
-        `insert into price_values (item_id, typed_name, typed_url, value, selling, day, as_of, status) values ($1, $2, $3, $4, $5, $6, $7, 'live')
-         on conflict (item_id, origin, day) where status = 'live' do update set typed_name = excluded.typed_name, typed_url = excluded.typed_url,
-           value = excluded.value, selling = excluded.selling, as_of = excluded.as_of, saved_at = now()`,
-        [id, input.sourceName, input.sourceUrl ?? null, input.value, selling, today(input.asOf.getTime()), input.asOf]);
+      await saveTyped(client, id, item.kind, input);
     });
   }));
 

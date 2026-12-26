@@ -1,10 +1,11 @@
-// Migrations 004 and 009 on a database that is already in use.
+// Migrations 004, 009 and 011 on a database that is already in use.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 
 import { migrate } from '../src/migrations.ts';
+import { addSamples, sampleId } from './samples/add.ts';
 import { Caller, cleanUp, member, ownDatabase, startServer } from './helpers.ts';
 
 after(() => cleanUp());
@@ -27,7 +28,7 @@ test('004 keeps every existing video, like and comment', async () => {
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments') };
 
-  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql']);
+  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
   assert.deepEqual(await migrate(url), []);
   const now = await read('content');
   assert.equal(now.length, 30);
@@ -73,7 +74,7 @@ test('009 keeps everything, guesses honest dates, and puts only unfinished YouTu
     insert into comments (content_id, author_id, author_name, body) select k.id, p.id, p.display_name, 'Hi' from content k, profiles p;`);
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments'), homepage: await read('homepage') };
-  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql']);
+  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql', '011_no_samples.sql']);
   assert.deepEqual(await migrate(url), []);
 
   const now = await read('content');
@@ -117,5 +118,92 @@ test('009 keeps everything, guesses honest dates, and puts only unfinished YouTu
   assert.equal((await admin.call('PATCH', `/api/admin/articles/${old.id}`, { title: 'Still editable', sources: [] })).visibility, 'public');
   assert.deepEqual((await admin.call('GET', '/api/admin/review')).items.map((i: any) => i.video.title), ['Only spaces']);
   await server.close();
+  await pool.end();
+});
+
+test('011 deletes the samples and nothing else', async () => {
+  const { url, pool } = await ownDatabase('upgrade_samples', false);
+  await pool.query('create table schema_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())');
+  for (const name of ['001_auth', '002_app', '003_youtube', '004_editorial', '005_rates', '006_youtube_feed', '007_members', '008_views', '009_newsroom', '010_prices'].map((n) => `${n}.sql`)) {
+    const sql = readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    await pool.query(sql);
+    await pool.query('insert into schema_migrations (name, checksum) values ($1, $2)', [name, createHash('sha256').update(sql).digest('hex')]);
+  }
+  const VIDEO = 'aaaaaaaa-0000-4000-8000-00000000000', NEWS = 'bbbbbbbb-0000-4000-8000-00000000000', FIGURE = 'cccccccc-0000-4000-8000-000000000001';
+  await pool.query(`
+    insert into "user" (name, email, "emailVerified") select 'P' || n, 'test-' || n || '@local.test', false from generate_series(1, 2) n;
+    insert into content (id, title, synopsis, transcript, source, youtube_id, visibility, is_sample) values
+      ('${VIDEO}1', 'Real video', 's', 't', 'youtube', 'aqz-KE-bpKQ', 'public', false),
+      ('${VIDEO}2', 'Sample video', 's', 't', 'youtube', 'aqz-KE-bpKR', 'public', true);
+    insert into writers (name) values ('Real writer');
+    insert into terms (term, meaning) values ('Real word', 'm');
+    insert into figures (id, name, market_group, source, position) values ('${FIGURE}', 'Real figure', 'shares', 'Me', 99);
+    insert into figure_values (figure_id, as_of, value) values ('${FIGURE}', now(), 1);`);
+  await addSamples(pool);
+  const [five, writer, term, figure] = [sampleId('article-news-markets-2'), sampleId('writer-one'), sampleId('term-share'), sampleId('figure-index')];
+  // A real article that uses samples, one that says "sample" without being marked, a real topic figure behind sample ones, and people who liked samples.
+  await pool.query(`
+    insert into content (id, kind, topic, title, summary, body, visibility, writer_id, video_id, updated_at) values
+      ('${NEWS}1', 'news', 'markets', 'Real news', 's', 'b', 'public', '${writer}', '${VIDEO}2', '2026-01-01Z'),
+      ('${NEWS}2', 'news', 'markets', 'This is a sample article', 's', 'b', 'private', (select id from writers where name = 'Real writer'), '${VIDEO}1', '2026-01-01Z');
+    insert into article_terms select '${NEWS}1', id, 1 + (id <> '${term}')::int from terms where id = '${term}' or term = 'Real word';
+    insert into article_figures values ('${NEWS}1', '${figure}', 1), ('${NEWS}1', '${FIGURE}', 2);
+    delete from topic_figures where topic = 'policy' and position = 3;
+    insert into topic_figures values ('policy', '${FIGURE}', 3);
+    insert into likes (content_id, user_id) select k.id, p.id from content k, profiles p where k.visibility = 'public';
+    insert into comments (content_id, author_id, author_name, body) select k.id, p.id, p.display_name, 'Hi' from content k, profiles p where k.visibility = 'public';
+    update topics set intro = 'Our own words.' where slug = 'finance';
+    update topics set intro = intro || ' ' where slug = 'policy';`);
+  const settings = (stage: string, top: string) => ({
+    stage: { videoId: stage, headline: 'Chosen', summary: 'S', startSeconds: 5, endSeconds: 9 }, nextVideoIds: [`${VIDEO}2`, `${VIDEO}1`],
+    five: [{ articleId: five, line: 'gone' }, { articleId: `${NEWS}1`, line: 'stays' }, { articleId: sampleId('article-news-markets-1'), line: 'gone too' }],
+    topStoryId: top, blocks: [{ block: 'stage', visible: true }, { block: 'board', visible: false }] });
+  await pool.query('update homepage set draft = $1, published = $2', [settings(`${VIDEO}2`, five), settings(`${VIDEO}1`, `${NEWS}1`)]);
+
+  const tables = ['content', 'writers', 'terms', 'figures', 'figure_values', 'likes', 'comments', 'article_terms', 'article_figures', 'topic_figures', 'youtube_seen', 'price_items', 'news_outlets'];
+  const counts = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, (await pool.query(`select count(*)::int as n from ${t}`)).rows[0].n])));
+  const real = async () => (await pool.query(`select id, title, visibility, like_count, comment_count, updated_at, published_at from content where not is_sample order by id`)).rows;
+  const [before, kept] = [await counts(), await real()];
+  assert.deepEqual([before.content, before.writers, before.terms, before.figures, kept.length], [2 + 39 + 2, 5, 21, 9 + 1 + 1, 3]);
+
+  assert.deepEqual(await migrate(url), ['011_no_samples.sql']);
+  assert.deepEqual(await migrate(url), []);
+  assert.deepEqual(await counts(), { content: 3, writers: 1, terms: 1, figures: 2, figure_values: 1, likes: 4, comments: 4, article_terms: 1, article_figures: 1,
+    // The real dollar, which the samples had put on some topics, is no sample.
+    topic_figures: (await pool.query(`select count(*)::int as n from topic_figures x join figures f on f.id = x.figure_id`)).rows[0].n,
+    youtube_seen: before.youtube_seen, price_items: before.price_items, news_outlets: before.news_outlets });
+  assert.deepEqual(await real(), kept, 'nothing real has changed, not even its last change');
+  assert.deepEqual((await pool.query(`select title, writer_id is null as w, video_id is null as v from content where kind = 'news' order by id`)).rows,
+    [{ title: 'Real news', w: true, v: true }, { title: 'This is a sample article', w: false, v: false }]);
+  assert.deepEqual((await pool.query(`select figure_id, position from topic_figures where topic = 'policy' and figure_id = '${FIGURE}'`)).rows, [{ figure_id: FIGURE, position: 3 }]);
+  const { rows: [home] } = await pool.query('select draft, published from homepage');
+  const clean = { nextVideoIds: [`${VIDEO}1`], five: [{ articleId: `${NEWS}1`, line: 'stays' }] };
+  assert.deepEqual(home.published, { ...settings(`${VIDEO}1`, `${NEWS}1`), ...clean });
+  assert.deepEqual(home.draft, { ...settings('', ''), ...clean, topStoryId: null, stage: { videoId: null, headline: '', summary: '', startSeconds: 0, endSeconds: null } });
+  assert.deepEqual((await pool.query('select slug, intro from topics order by position')).rows.map((t) => [t.slug, t.intro]), [['economics', ''],
+    ['policy', 'The rules and decisions that shape how business is done. '], ['finance', 'Our own words.'], ['markets', ''], ['industries', ''], ['technology', '']]);
+
+  const server = await startServer({}, {}, pool);
+  const [visitor, admin] = [new Caller(server), await member(server, 'Admin', { admin: true })];
+  assert.equal((await visitor.call('GET', '/api/homepage')).stage.video.title, 'Real video');
+  assert.equal((await visitor.call('GET', '/api/topics/markets')).topic.intro, '');
+  assert.ok((await visitor.call('GET', '/api/topics/policy')).figures.some((f: any) => f.id === FIGURE));
+  assert.equal((await visitor.call('GET', '/api/sitemap')).length, 2);
+  assert.deepEqual((await visitor.call('GET', `/api/articles/${NEWS}1`)).writer, null);
+  await admin.call('PATCH', '/api/admin/topics/finance', { intro: '' });
+  assert.equal((await visitor.call('GET', '/api/topics/finance')).topic.intro, '');
+  // The website that is live still asks for these.
+  assert.deepEqual([await admin.call('GET', '/api/admin/samples'), await admin.call('DELETE', '/api/admin/samples')], [{ count: 0 }, { deleted: 0 }]);
+  await server.close();
+  await pool.end();
+});
+
+test('011 on a new database', async () => {
+  const { url, pool } = await ownDatabase('upgrade_none');
+  assert.deepEqual(await migrate(url), []);
+  const { rows: [home] } = await pool.query('select draft, published from homepage');
+  assert.deepEqual([home.draft.five, home.draft.topStoryId, home.draft.stage.videoId, home.draft.blocks.length], [[], null, null, 7]);
+  assert.deepEqual(home.draft, home.published);
+  assert.deepEqual((await pool.query(`select 1 from topics where intro <> ''`)).rows, []);
   await pool.end();
 });

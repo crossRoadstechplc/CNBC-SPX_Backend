@@ -17,10 +17,8 @@ Needs Node 24. Docker is needed only for the tests.
 | --- | --- |
 | `npm run migrate` | Applies missing files from `migrations/`, all or nothing. Safe to repeat. Never edit an applied file; add a new one. |
 | `npm run make-admin -- <email>` | Makes an existing account an admin, in the database that `DATABASE_URL` points to. |
-| `npm run add-samples -- --dry-run` | Shows what the next command would do, and changes nothing. |
-| `npm run add-samples` | Adds the temporary content, in the database that `DATABASE_URL` points to. Safe to repeat. |
 | `npm run accept-rate` | Only after a real, large change of the official exchange rate; see Exchange rates. |
-| `npm run preview` | A local copy with sample content on http://localhost:4100, in its own throwaway Postgres (`cnbc-spx-preview-db`, port 55433). Logins: `test/PREVIEW.md`. Stop it with `node test/preview.ts stop`. |
+| `npm run preview` | A local copy with invented content on http://localhost:4100, in its own throwaway Postgres (`cnbc-spx-preview-db`, port 55433). Logins: `test/PREVIEW.md`. Stop it with `node test/preview.ts stop`. |
 | `npm test` | Starts a throwaway Postgres 18 in Docker (`cnbc-spx-test-db`, port 55432), tests over real HTTP, removes it. Never uses any other database. |
 | `npm run typecheck` | Type check, tests included. |
 
@@ -180,10 +178,8 @@ and reports work with their ids unchanged. Any new query about videos must say `
 - Article text is plain text with the few marks described in the app's `src/lib/types.ts`. HTML and links without `https://` are refused.
 - Hidden figures are left out of every public answer. Only admins can read their history.
 
-**Temporary content.** `npm run add-samples` adds 24 news stories, 6 opinion pieces, 9 explainers, 20 words, 11 figures with 60 days of
-values and 4 writers. The texts are in `src/samples/`. All of it is invented, says so and is marked as a sample. The command never changes a row that
-is already there. It also gives topics without figures some sample ones, fills "Today in five" when it is empty, and sets the topic of
-the real videos listed in `src/samples/lists.ts` when they have none. An admin can remove all samples in the app; the topics of the real videos stay.
+**Samples.** Nothing adds sample content any more, and migration 011 deleted what was there. An item can still carry the sample mark, and
+`DELETE /api/admin/samples` still removes everything that has it. The invented content in `test/samples/` is only for the tests and the preview.
 
 ## Exchange rates
 
@@ -197,7 +193,6 @@ When nothing is new, the database is not touched, so Neon can sleep.
   `GET /api/admin/rates-feed` says in plain words what happened. That status is kept in memory and starts empty after a restart.
 - A change of more than 20% in the official rate is not published automatically. When it is real, run `npm run accept-rate` on your computer to
   see it and `npm run accept-rate -- --yes` to publish it, then press refresh in the CMS.
-- The first version of `add-samples` had an invented US dollar. The database replaces it with the real one, whenever it was added.
 
 ## New videos from YouTube
 
@@ -266,7 +261,9 @@ manages outlets and items in `/admin/prices`.
 - **What waits for a person.** The first price of an item from an outlet (again after the page, the code or the unit was changed), and a change of more than 10% (currencies) or
   15% (commodities, shares). Everything else goes live by itself. A rejected number is not offered again until the outlet gives another one.
 - **What is shown.** The first enabled outlet in the order with a price of the last 3 days, or else the newest price there is. A typed price wins until an outlet has
-  a newer day. Deleting an outlet also deletes what it said; switching it off keeps that.
+  a newer day, so an item that no outlet has keeps it, with its date. Such an item gets no note that it was not found. Deleting an outlet also deletes what it said; switching it off keeps that.
+- **By hand.** `POST /api/admin/prices/items` takes the item and, if wanted, its first `price` in one step: both are saved, or neither. An item that is already
+  in the list is refused.
 - **Outlets** follow the same rules as those of the newsroom: https only, `robots.txt`, no private addresses. "Ethiopian Stock Market" starts switched off: its terms ask
   for permission first. Commodities have no outlet yet.
 - **Prices under a label.** A commodity can also stand right under its label, such as "24 Karat (ETB per gram)" and then "18,000.50". The label needs money and amount as in the item's unit. The page's
