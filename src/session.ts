@@ -204,13 +204,14 @@ export function createSessions(config: Config, db: Db, auth: Auth) {
 
     router.get('/session', json(async (req, res) => ({ user: await currentUser(req, res) })));
 
-    const signUp = z.strictObject({ email: z.string().max(254), password: z.string().max(1000), displayName: z.string().max(200) });
+    const NAME_LENGTH = 'Your display name must be between 1 and 50 characters.';
+    const signUp = z.strictObject({ email: z.string().max(254), password: z.string().max(1000), displayName: z.string().max(200).refine((s) => s.trim().length <= 50, { error: NAME_LENGTH }) });
     router.post('/session/sign-up', signInLimit, body, json(async (req, res) => {
       const input = parse(signUp, req.body, 'Please check your name, email and password.');
       const email = parse(z.email(), input.email.trim(), 'Please enter a valid email address.');
       const name = input.displayName.trim();
       if (name.length < 1 || name.length > 50) {
-        throw new ApiError('invalid', 'Your display name must be between 1 and 50 characters.');
+        throw new ApiError('invalid', NAME_LENGTH);
       }
       const { headers } = await auth.api.signUpEmail({
         body: { email, password: input.password, name }, headers: new Headers(), returnHeaders: true,

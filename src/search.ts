@@ -13,8 +13,8 @@ const LEAD = 45;
 
 /** What was typed, as words. Null when there is too little to search for. */
 export function readQuery(input: unknown): { query: string; words: string[] } | null {
-  // Control characters, and the marks that separate words in Ethiopic text, count as spaces.
-  const query = (typeof input === 'string' ? input : '').normalize('NFC').replace(/[\p{C}\u1361\u1362]+/gu, ' ').trim().slice(0, 100).trim();
+  // Control characters, em dashes (no page shows one), and the marks that separate words in Ethiopic text count as spaces.
+  const query = (typeof input === 'string' ? input : '').normalize('NFC').replace(/[\p{C}\u1361\u1362\u2014\u2015]+/gu, ' ').trim().slice(0, 100).trim();
   if ([...query].length < 2) return null;
   return { query, words: [...new Set(query.split(/\s+/))].slice(0, 8) };
 }

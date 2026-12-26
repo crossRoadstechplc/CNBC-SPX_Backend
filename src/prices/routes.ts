@@ -13,7 +13,7 @@ import { checkAddress, Problem } from '../newsroom/web.ts';
 import { currencyProblem } from './find.ts';
 import { daysBetween, today } from './page.ts';
 import type { Prices } from './prices.ts';
-import { KINDS, ON_HOME, readHistory, readMarkets } from './shown.ts';
+import { IS_HOME, KINDS, ON_HOME, readHistory, readMarkets } from './shown.ts';
 
 const kind = z.enum(KINDS);
 const DECIMALS = 'The number of decimals must be a whole number from 0 to 6.';
@@ -37,6 +37,8 @@ const typedInput = z.strictObject({
     .refine((d) => d.getTime() > Date.UTC(1990, 0, 1), { error: WHEN }).refine((d) => daysBetween(today(d.getTime()), today()) >= 0, { error: 'That day has not come yet.' }),
 }).refine((t) => t.sourceId || t.sourceName, { error: 'The source is missing.' });
 const newItemInput = itemInput.extend({ price: typedInput.optional() });
+const homeInput = z.strictObject({ itemIds: ids(1000, 'The list is too long.') });
+const FULL = `At most ${ON_HOME} currencies of a bank can be on the homepage. Please take another one off first.`;
 const orderInput = z.strictObject({ kind, ids: ids(1000, 'The list is too long.') });
 const heldInput = z.strictObject({ ids: ids(1000, 'The list is too long.').refine((list) => list.length > 0, { error: 'Please choose a price.' }) });
 
@@ -73,6 +75,12 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
   router.put('/prices', body, json(async (req) => prices.set(parse(z.strictObject({ automatic: z.boolean() }), req.body).automatic)));
   router.post('/prices/run', limit('pricesRun'), body, json(async (req) => prices.runNow(parse(z.strictObject({ kind: kind.optional() }), req.body ?? {}).kind)));
 
+  /**
+   * Whatever changes which currencies a bank shows on the homepage, or makes a bank from a name, goes one at a time. So no bank gets a sixth one, and two
+   * admins who type the same new bank get one. Always the first lock of a transaction, so that no two wait for each other.
+   */
+  const lockChoices = (client: Pick<Db, 'query'>) => client.query(`select pg_advisory_xact_lock(hashtext('cnbc-spx-price-home'))`);
+
   /** All ids of the kind have to be there, so that two people who sort at the same time notice it. */
   const order = (table: 'price_sources' | 'price_items') => json(async (req) => {
     const input = parse(orderInput, req.body);
@@ -83,16 +91,50 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
     });
   });
   const remove = (table: 'price_sources' | 'price_items', what: string) => json(async (req) => {
-    const { rowCount } = await db.query(`delete from ${table} where id = $1`, [idOf(req.params.id, what)]);
-    if (!rowCount) throw new ApiError('not_found', `This ${what} no longer exists.`);
+    const id = idOf(req.params.id, what);
+    await transaction(db, async (client) => {
+      await lockChoices(client);
+      // For the case that this is the last bank: the next one starts with what was chosen until now.
+      if (table === 'price_sources') await client.query(`update price_items i set on_home = ${IS_HOME} where kind = 'currency' and on_home <> ${IS_HOME}`);
+      const { rowCount } = await client.query(`delete from ${table} where id = $1`, [id]);
+      if (!rowCount) throw new ApiError('not_found', `This ${what} no longer exists.`);
+    });
   });
 
   router.put('/prices/sources/order', body, order('price_sources'));
   router.post('/prices/sources', limit('outletSave'), body, json(async (req) => {
     const s = parse(sourceInput, req.body);
-    await db.query(
-      `insert into price_sources (kind, name, url, enabled, on_home, short_name, position) select $1, $2, $3, $4, $5, $6, coalesce(max(position), 0) + 1 from price_sources where kind = $1`,
-      [s.kind, s.name, addressOf(s), s.enabled, s.onHome ?? false, s.shortName ?? '']);
+    const url = addressOf(s);
+    await transaction(db, async (client) => {
+      await lockChoices(client);
+      const { rows: [made] } = await client.query<{ id: string }>(
+        `insert into price_sources (kind, name, url, enabled, on_home, short_name, position) select $1, $2, $3, $4, $5, $6, coalesce(max(position), 0) + 1 from price_sources where kind = $1 returning id`,
+        [s.kind, s.name, url, s.enabled, s.onHome ?? false, s.shortName ?? '']);
+      // A new bank starts with the currencies of the first one. The very first one with those that were chosen without a bank.
+      if (s.kind === 'currency') {
+        await client.query(
+          `with first as (select id from price_sources where kind = 'currency' and id <> $1 order by position, name, id limit 1)
+           insert into price_home (source_id, item_id) select $1, i.id from price_items i
+           where i.kind = 'currency' and case when exists (select 1 from first) then exists (select 1 from price_home where item_id = i.id and source_id = (select id from first)) else i.on_home end
+           order by i.position, i.name, i.id limit ${ON_HOME}`, [made!.id]);
+      }
+    });
+  }));
+  /** The whole choice of one bank. */
+  router.put('/prices/sources/:id/home', body, json(async (req) => {
+    const id = idOf(req.params.id, 'outlet');
+    const { itemIds } = parse(homeInput, req.body);
+    await transaction(db, async (client) => {
+      await lockChoices(client);
+      const { rows: [source] } = await client.query<{ kind: string }>('select kind from price_sources where id = $1', [id]);
+      if (!source) throw new ApiError('not_found', 'This outlet no longer exists.');
+      if (source.kind !== 'currency') throw new ApiError('invalid', 'Only outlets of currencies have their own choice for the homepage.');
+      if (itemIds.length > ON_HOME) throw new ApiError('invalid', FULL);
+      const { rowCount } = await client.query(`select 1 from price_items where id = any($1::uuid[]) and kind = 'currency'`, [itemIds]);
+      if (rowCount !== itemIds.length) throw new ApiError('invalid', 'One of these is no currency in the list. Please load the page again.');
+      await client.query('delete from price_home where source_id = $1 and item_id <> all($2::uuid[])', [id, itemIds]);
+      await client.query('insert into price_home (source_id, item_id) select $1, unnest($2::uuid[]) on conflict do nothing', [id, itemIds]);
+    });
   }));
   router.put('/prices/sources/:id', limit('outletSave'), body, json(async (req) => {
     const id = idOf(req.params.id, 'outlet');
@@ -113,10 +155,30 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
   // What it said goes with it.
   router.delete('/prices/sources/:id', remove('price_sources', 'outlet'));
 
+  /** Shows a currency on the homepage at one bank, or at all of them, wherever there is room. Returns whether it is there now. */
+  const addHome = async (client: Pick<Db, 'query'>, item: string, bank: string | null) => {
+    await client.query(
+      `insert into price_home (source_id, item_id) select s.id, $1 from price_sources s
+       where s.kind = 'currency' and ($2::uuid is null or s.id = $2) and (select count(*) from price_home where source_id = s.id) < ${ON_HOME} on conflict do nothing`, [item, bank]);
+    const { rows: [now] } = await client.query<{ there: boolean }>(
+      'select exists (select 1 from price_home where item_id = $1 and ($2::uuid is null or source_id = $2)) as there', [item, bank]);
+    return now!.there;
+  };
   const checkHome = async (client: Pick<Db, 'query'>, itemKind: string, id: string | null) => {
     const { rows: [row] } = await client.query<{ n: number }>(
       'select count(*)::int as n from price_items where kind = $1 and on_home and id is distinct from $2::uuid', [itemKind, id]);
     if (row!.n >= ON_HOME) throw new ApiError('invalid', `At most ${ON_HOME} of a kind can be on the homepage. Please take another one off first.`);
+  };
+  /** The one choice of an item, for all banks or only for this one. Only for a value that is new. */
+  const setHome = async (client: Pick<Db, 'query'>, id: string, itemKind: string, on: boolean, bank: string | null) => {
+    const { rowCount: banks } = itemKind === 'currency' ? await client.query(`select 1 from price_sources where kind = 'currency' limit 1`) : { rowCount: 0 };
+    if (banks) {
+      if (!on) await client.query('delete from price_home where item_id = $1', [id]);
+      else if (!(await addHome(client, id, bank))) throw new ApiError('invalid', FULL);
+      return;
+    }
+    if (on) await checkHome(client, itemKind, id);
+    await client.query('update price_items set on_home = $2 where id = $1', [id, on]);
   };
   router.put('/prices/items/order', body, order('price_items'));
   /** Two items for one thing would share its prices between them. Names count without their spaces, except when both have a code of their own. */
@@ -133,8 +195,6 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
       if (!bank) throw new ApiError('invalid', 'This bank is no longer in the list. Please choose another one.');
       return bank.id;
     }
-    // One at a time, so that two admins who type the same new bank get one.
-    await client.query(`select pg_advisory_xact_lock(hashtext('cnbc-spx-price-banks'))`);
     const { rows: [known] } = await client.query<{ id: string }>(
       `select id from price_sources where kind = 'currency' and lower($1) in (lower(btrim(name)), lower(btrim(short_name)))
        order by lower(btrim(name)) = lower($1) desc, enabled desc, position, id limit 1 for key share`, [sourceName]);
@@ -143,7 +203,10 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
       `insert into price_sources (kind, name, on_home, position) select 'currency', $1, true, coalesce(max(position), 0) + 1 from price_sources where kind = 'currency' returning id`, [sourceName]);
     return made!.id;
   };
-  /** A price by hand is live at once, and takes the place of the one that its bank, or for other kinds an admin, gave for the same day. */
+  /**
+   * A price by hand is live at once, and takes the place of the one that its bank, or for other kinds an admin, gave for the same day.
+   * Returns the bank, and whether it is the first price of this currency there.
+   */
   const saveTyped = async (client: Pick<Db, 'query'>, id: string, itemKind: string, input: z.output<typeof typedInput>) => {
     const selling = input.selling ?? null;
     if (itemKind !== 'currency' && selling !== null) throw new ApiError('invalid', 'Only currencies have a selling price.');
@@ -152,6 +215,7 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
     if (itemKind !== 'currency' && input.sourceId) throw new ApiError('invalid', 'Only the price of a currency belongs to a bank.');
     const bank = itemKind === 'currency' ? await bankOf(client, input) : null;
     const day = today(input.asOf.getTime());
+    const { rowCount: known } = bank ? await client.query(`select 1 from price_values where item_id = $1 and origin = $2 and status = 'live' limit 1`, [id, bank]) : { rowCount: 0 };
     // What waits for that day or an older one is answered by it.
     if (bank) await client.query(`delete from price_values where item_id = $1 and origin = $2 and status = 'held' and day <= $3`, [id, bank, day]);
     await client.query(
@@ -160,18 +224,20 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
          read_at = case when price_values.by_hand then price_values.read_at else price_values.saved_at end, by_hand = true, reason = null, previous = null,
          value = excluded.value, selling = excluded.selling, as_of = excluded.as_of, saved_at = now()`,
       [id, bank ? null : input.sourceName, input.sourceUrl ?? null, input.value, selling, day, input.asOf, bank]);
+    return { bank, first: !known };
   };
   router.post('/prices/items', body, json(async (req) => {
     const { price, ...i } = parse(newItemInput, req.body);
     // Both or neither: a wrong price leaves no item behind.
     return transaction(db, async (client) => {
+      await lockChoices(client);
       await checkNew(client, i);
-      if (i.onHome) await checkHome(client, i.kind, null);
       const { rows: [item] } = await client.query<{ id: string }>(
-        `insert into price_items (kind, name, code, unit, decimals, on_home, visible, position)
-         select $1, $2, $3, $4, $5, $6, $7, coalesce(max(position), 0) + 1 from price_items where kind = $1 returning id`,
-        [i.kind, i.name, i.code, i.unit, i.decimals, i.onHome, i.visible]);
-      if (price) await saveTyped(client, item!.id, i.kind, price);
+        `insert into price_items (kind, name, code, unit, decimals, visible, position)
+         select $1, $2, $3, $4, $5, $6, coalesce(max(position), 0) + 1 from price_items where kind = $1 returning id`,
+        [i.kind, i.name, i.code, i.unit, i.decimals, i.visible]);
+      const { bank } = price ? await saveTyped(client, item!.id, i.kind, price) : { bank: null };
+      if (i.onHome) await setHome(client, item!.id, i.kind, true, bank);
       return { id: item!.id };
     });
   }));
@@ -179,12 +245,15 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
     const id = idOf(req.params.id, 'item');
     const i = parse(itemInput, req.body);
     await transaction(db, async (client) => {
-      const { rows: [old] } = await client.query<{ kind: string; code: string; unit: string; on_home: boolean }>('select kind, code, unit, on_home from price_items where id = $1 for update', [id]);
+      await lockChoices(client);
+      const { rows: [old] } = await client.query<{ kind: string; code: string; unit: string; on_home: boolean }>(
+        `select kind, code, unit, ${IS_HOME} as on_home from price_items i where id = $1 for update`, [id]);
       if (!old) throw new ApiError('not_found', 'This item no longer exists.');
       if (old.kind !== i.kind) throw new ApiError('invalid', 'The kind of an item cannot be changed.');
-      if (i.onHome && !old.on_home) await checkHome(client, i.kind, id);
-      await client.query('update price_items set name = $2, code = $3, unit = $4, decimals = $5, on_home = $6, visible = $7 where id = $1',
-        [id, i.name, i.code, i.unit, i.decimals, i.onHome, i.visible]);
+      // Banks have their own choices. So for a currency this does something only when it was changed here.
+      if (i.onHome !== old.on_home) await setHome(client, id, i.kind, i.onHome, null);
+      await client.query('update price_items set name = $2, code = $3, unit = $4, decimals = $5, visible = $6 where id = $1',
+        [id, i.name, i.code, i.unit, i.decimals, i.visible]);
       if (old.code === i.code && old.unit === i.unit) return;
       await client.query('update price_items set meaning_since = clock_timestamp(), problem = null where id = $1', [id]);
       await client.query(`delete from price_values where item_id = $1 and status <> 'live'`, [id]);
@@ -196,9 +265,13 @@ export function priceAdminRoutes(db: Db, prices: Prices, limit: ReturnType<typeo
     const id = idOf(req.params.id, 'item');
     const input = parse(typedInput, req.body);
     await transaction(db, async (client) => {
+      await lockChoices(client);
       const { rows: [item] } = await client.query<{ kind: string }>('select kind from price_items where id = $1 for update', [id]);
       if (!item) throw new ApiError('not_found', 'This item no longer exists.');
-      await saveTyped(client, id, item.kind, input);
+      const { bank, first } = await saveTyped(client, id, item.kind, input);
+      // A bank without a page shows what is typed for it. Only the first time, so that a currency that was taken off stays off.
+      const { rowCount: noPage } = bank && first ? await client.query('select 1 from price_sources where id = $1 and url is null', [bank]) : { rowCount: 0 };
+      if (noPage) await addHome(client, id, bank);
     });
   }));
 

@@ -205,7 +205,8 @@ Newsroom (outlets and the AI are stand-ins, all texts are invented, and no reque
 
 Prices (outlets and the AI are stand-ins, all numbers are invented):
 - Currencies, commodities and shares have live prices of the last days. "Practice Bank One" is shown, "Practice Bank Two" is there to compare.
-- The homepage has the tabs "Bank One", "Bank Two", "Bank Four" and "Bank Six". Bank Four has no dirham and no yuan.
+- The homepage has the tabs "Bank One", "Bank Two", "Bank Four" and "Bank Six". Each has its own currencies there:
+  One: USD EUR GBP AED CNY, Two: USD EUR SAR CAD, Four: USD GBP (and KES, which has no price), Six: GBP.
   "Practice Bank Five" is not chosen for the homepage, so it is only on the Market data page.
 - "Practice Bank Six" has no page: its only price, the pound, is typed. The euro of Bank Two is typed too, in place of today's reading.
 - Search: "berbera" is only in the transcript of the video about coffee exports.

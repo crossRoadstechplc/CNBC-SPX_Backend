@@ -8,7 +8,7 @@ import { contentRoutes } from './content.ts';
 import type { Db } from './db.ts';
 import { editorialRoutes } from './editorial.ts';
 import { ApiError, toApiError } from './errors.ts';
-import { originGuard } from './http.ts';
+import { originGuard, sendJson } from './http.ts';
 import { createLimits, type LimitName } from './limits.ts';
 import { memberRoutes } from './members.ts';
 import { createNewsroom, type Newsroom } from './newsroom/newsroom.ts';
@@ -118,7 +118,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
     // The path, not the full address: a query can hold a sign-in code.
     if (safe.status >= 500 && !(error instanceof ApiError)) console.error(`${req.method} ${req.path} failed:`, error);
     if (res.headersSent) return next(error);
-    res.status(safe.status).json({ code: safe.code, message: safe.message });
+    sendJson(res.status(safe.status), { code: safe.code, message: safe.message });
   };
   app.use(onError);
   return app;

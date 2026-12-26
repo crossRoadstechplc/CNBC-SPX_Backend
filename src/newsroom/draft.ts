@@ -3,6 +3,7 @@
 import type { PoolClient } from 'pg';
 
 import { articleInput, insertArticle, type ArticleInput } from '../article-input.ts';
+import { withoutDashes } from '../dashes.ts';
 import { transaction, type Db } from '../db.ts';
 import { ApiError } from '../errors.ts';
 import { parse } from '../http.ts';
@@ -34,7 +35,7 @@ export interface Draft {
 
 /** Ends at a word, so that a text that is too long for its field stays readable. */
 const fit = (text: string, max: number) => (text.length <= max ? text : text.slice(0, max + 1).replace(/\s+\S*$/, '').slice(0, max).trim());
-const line = (text: string, max: number) => oneLine(noLinks(text), max);
+const line = (text: string, max: number) => oneLine(withoutDashes(noLinks(text), { en: true }), max);
 
 /** One text from its parts: list items on lines that follow each other, everything else with an empty line between. */
 const joined = (parts: string[]) => parts.map((p) => p.trim()).filter(Boolean)
@@ -46,9 +47,9 @@ function judge(answer: DraftAnswer, sources: Source[], own: Own): { draft: Draft
   const facts = answer.facts.slice(0, 12).flatMap(({ statement, quote, source }): Fact[] => {
     const from = sources[source];
     const [said, words] = [oneLine(statement, 500), oneLine(quote, 600)];
-    return from && said ? [{ statement: said, quote: words, sourceName: from.name, sourceUrl: from.url, confirmed: isInSource(words, from) }] : [];
+    return from && said ? [{ statement: withoutDashes(said, { en: true }), quote: withoutDashes(words, { en: true }), sourceName: from.name, sourceUrl: from.url, confirmed: isInSource(words, from) }] : [];
   });
-  const body = onlySourceLinks(joined(answer.body).replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n]/gu, ''), sources.map((s) => s.url)).trim();
+  const body = withoutDashes(onlySourceLinks(joined(answer.body).replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n]/gu, ''), sources.map((s) => s.url)).trim(), { en: true });
   let article: ArticleInput;
   try {
     // The same rules as for a person. Everything that decides about publishing is set here and not taken from the answer.

@@ -2,6 +2,8 @@
 import type { Response } from 'express';
 import { createHash } from 'node:crypto';
 
+import { withoutDashes } from './dashes.ts';
+
 const STYLE = `
 *{box-sizing:border-box}
 body{margin:0;background:#fff;color:#1a1a1a;font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -16,7 +18,7 @@ button:focus-visible{outline:3px solid #ffb13d;outline-offset:3px}
 `;
 const STYLE_HASH = createHash('sha256').update(STYLE).digest('base64');
 
-export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const escapeHtml = (text: string) => withoutDashes(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** `googleOrigin`: browsers check form-action again when the form's answer sends them on to Google. */
 export function sendPage(res: Response, status: number, title: string, body: string, googleOrigin: string) {

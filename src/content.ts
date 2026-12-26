@@ -129,7 +129,7 @@ export function contentRoutes(db: Db, sessions: Sessions, storage: VideoStorage,
     return listComments(db, user?.id ?? null, id, req.query.cursor);
   }));
 
-  const comment = z.strictObject({ body: z.string() });
+  const comment = z.strictObject({ body: z.string().refine((s) => [...s.trim()].length <= 2000, { error: 'Comments must be between 1 and 2000 characters.' }) });
   router.post('/content/:id/comments', limit('comment'), body, json(async (req, res) => {
     const user = await sessions.requireUser(req, res);
     const input = parse(comment, req.body);
@@ -143,7 +143,7 @@ export function contentRoutes(db: Db, sessions: Sessions, storage: VideoStorage,
     await db.query('select delete_own_comment($1, $2)', [user.id, requireId(req.params.id)]);
   }));
 
-  const report = z.strictObject({ reason: z.string() });
+  const report = z.strictObject({ reason: z.string().refine((s) => [...s.trim()].length <= 500, { error: 'Please give a reason of up to 500 characters.' }) });
   router.post('/comments/:id/reports', limit('report'), body, json(async (req, res) => {
     const user = await sessions.requireUser(req, res);
     const { reason } = parse(report, req.body);

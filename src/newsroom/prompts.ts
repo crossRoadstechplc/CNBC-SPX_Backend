@@ -85,6 +85,8 @@ Facts
 
 Language
 - Clear, plain English in short sentences, for readers without training in economics. Explain a technical word when you first use it.
+- Never write an em dash (U+2014), not even as an HTML name, and never an en dash (U+2013) or a hyphen with spaces around it in its place. Use a comma,
+  a colon, brackets or a new sentence. This also holds for a quotation in your text: put a comma where the source has such a dash.
 - Your own words and your own order. Never copy or lightly change a sentence of a source, and never copy its headline.
 
 Form

@@ -57,10 +57,12 @@ export interface PricesOptions {
 
 export interface PricesAdmin {
   automatic: boolean; running: boolean; lastRunAt: string | null; problem: string | null; aiAvailable: boolean; aiReadyAt: string | null;
-  sources: { id: string; kind: PriceKind; name: string; url: string; enabled: boolean; onHome: boolean; shortName: string; position: number; lastCheckedAt: string | null; lastSuccessAt: string | null; problem: string | null }[];
+  sources: { id: string; kind: PriceKind; name: string; url: string; enabled: boolean; onHome: boolean; shortName: string; position: number; lastCheckedAt: string | null; lastSuccessAt: string | null; problem: string | null;
+    /** Only for currencies: the ids of the items that this outlet shows on the homepage. */
+    homeItems?: string[] }[];
   items: (Awaited<ReturnType<typeof readItems>>[number]['item'] & { current: Price | null; held: HeldPrice[];
-    /** Only for currencies: the newest live price of each bank. */
-    latest?: { sourceId: string; value: number; selling: number | null; asOf: string }[] })[];
+    /** Only for currencies: the newest live price of each bank. `typed`: by hand. */
+    latest?: { sourceId: string; value: number; selling: number | null; asOf: string; typed: boolean }[] })[];
 }
 interface HeldPrice {
   id: string; sourceName: string; sourceUrl: string | null; value: number; selling: number | null; asOf: string; previous: number | null; reason: 'first' | 'jump';
@@ -79,14 +81,16 @@ export function createPrices(config: Pick<Config, 'production'>, db: Db, ai: Ai 
   async function getAdmin(): Promise<PricesAdmin> {
     const [{ rows: [settings] }, { rows: sources }, items, { rows: held }] = await Promise.all([
       db.query(`select ${SETTINGS} from prices`),
-      db.query(`select id, kind, name, coalesce(url, '') as url, enabled, on_home as "onHome", short_name as "shortName", position, ${isoTime('last_checked_at')} as "lastCheckedAt", ${isoTime('last_success_at')} as "lastSuccessAt", problem
+      db.query(`select id, kind, name, coalesce(url, '') as url, enabled, on_home as "onHome", short_name as "shortName", position, ${isoTime('last_checked_at')} as "lastCheckedAt", ${isoTime('last_success_at')} as "lastSuccessAt", problem,
+          case when kind = 'currency' then array(select i.id from price_home h join price_items i on i.id = h.item_id where h.source_id = price_sources.id order by i.position, i.name, i.id) end as "homeItems"
         from price_sources order by array_position(array['currency', 'commodity', 'share'], kind), position, name, id`),
       readItems(db),
       db.query(`select v.item_id, v.id, s.name as "sourceName", s.url as "sourceUrl", v.value, v.selling, ${isoTime('v.as_of')} as "asOf", v.previous, v.reason
         from price_values v join price_sources s on s.id = v.source_id where v.status = 'held' order by s.position, s.name, v.id`),
     ]);
     return {
-      ...settings, aiAvailable: ai !== null, aiReadyAt: ai ? settings.aiReadyAt : null, sources,
+      ...settings, aiAvailable: ai !== null, aiReadyAt: ai ? settings.aiReadyAt : null,
+      sources: sources.map(({ homeItems, ...source }) => (homeItems ? { ...source, homeItems } : source)),
       items: KINDS.flatMap((kind) => items.filter((i) => i.item.kind === kind)).map(({ item, price, latest }) => (
         { ...item, current: price, ...(item.kind === 'currency' ? { latest } : {}), held: held.filter((h) => h.item_id === item.id).map(({ item_id: _, ...h }) => h) })),
     };

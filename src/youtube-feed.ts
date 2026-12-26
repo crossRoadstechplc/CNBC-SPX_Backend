@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 
 import type { Config } from './config.ts';
+import { withoutDashes } from './dashes.ts';
 import { transaction, type Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import { json, parse } from './http.ts';
@@ -44,10 +45,10 @@ export function readFeed(xml: string, channelId: string): FeedVideo[] {
     const entry = part.slice(0, end);
     const tag = (name: string) => decode(new RegExp(`<${name}>([^<]*)</${name}>`).exec(entry)?.[1] ?? '');
     const id = tag('yt:videoId');
-    const title = tag('title').replace(/\p{Cc}+/gu, ' ').trim();
+    const title = withoutDashes(tag('title').replace(/\p{Cc}+/gu, ' ').trim());
     if (tag('yt:channelId') !== channelId || !/^[A-Za-z0-9_-]{11}$/.test(id) || !title || [...title].length > MAX_TITLE) continue;
     if (videos.some((v) => v.id === id)) continue;
-    const description = tag('media:description').replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').slice(0, MAX_DESCRIPTION).trim();
+    const description = withoutDashes(tag('media:description').replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '')).slice(0, MAX_DESCRIPTION).trim();
     videos.push({ id, title, description, published: tag('published') });
   }
   return videos.reverse().sort((a, b) => (a.published < b.published ? -1 : a.published > b.published ? 1 : 0));

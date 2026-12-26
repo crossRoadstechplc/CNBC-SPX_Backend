@@ -53,15 +53,22 @@ after(async () => {
   await pool.end();
 });
 
+/** As after migration 013: every bank shows every currency that `on_home` says, unless a test chooses for itself. */
+const share = (id: string) => pool.query(
+  `insert into price_home (source_id, item_id) select s.id, i.id from price_sources s, price_items i where s.kind = 'currency' and i.kind = 'currency' and i.on_home and $1 in (s.id, i.id)`, [id]);
 const addSource = async (url = ONE, over: object = {}) => {
   const s = { kind: 'currency', name: url === ONE ? 'One' : 'Two', enabled: true, position: url === ONE ? 1 : 2, ...over };
-  return (await pool.query(`insert into price_sources (kind, name, url, enabled, position, page_since) values ($1, $2, $3, $4, $5, now() - interval '100 days') returning id`,
-    [s.kind, s.name, url, s.enabled, s.position])).rows[0].id as string;
+  const { id } = (await pool.query(`insert into price_sources (kind, name, url, enabled, position, page_since) values ($1, $2, $3, $4, $5, now() - interval '100 days') returning id`,
+    [s.kind, s.name, url, s.enabled, s.position])).rows[0] as { id: string };
+  await share(id);
+  return id;
 };
 const addItem = async (code = 'USD', over: object = {}) => {
   const i = { kind: 'currency', name: `The ${code}`, unit: 'birr', onHome: true, visible: true, position: 1, ...over };
-  return (await pool.query(`insert into price_items (kind, name, code, unit, on_home, visible, position, meaning_since) values ($1, $2, $3, $4, $5, $6, $7, now() - interval '100 days') returning id`,
-    [i.kind, i.name, code, i.unit, i.onHome, i.visible, i.position])).rows[0].id as string;
+  const { id } = (await pool.query(`insert into price_items (kind, name, code, unit, on_home, visible, position, meaning_since) values ($1, $2, $3, $4, $5, $6, $7, now() - interval '100 days') returning id`,
+    [i.kind, i.name, code, i.unit, i.onHome, i.visible, i.position])).rows[0] as { id: string };
+  await share(id);
+  return id;
 };
 /** A price from some days ago that an admin has seen. */
 const addLive = (item: string, source: string | null, value: number, ago = 1, selling: number | null = null) => pool.query(
@@ -579,7 +586,7 @@ test('the homepage has markets, and still the old board', async () => {
 
 test('only for admins, and everything is checked', async () => {
   const routes: [string, string, unknown?][] = [
-    ['GET', ''], ['PUT', '', { automatic: false }], ['POST', '/run'], ['POST', '/sources', {}], ['PUT', `/sources/${missing}`, {}], ['DELETE', `/sources/${missing}`],
+    ['GET', ''], ['PUT', '', { automatic: false }], ['POST', '/run'], ['POST', '/sources', {}], ['PUT', `/sources/${missing}`, {}], ['PUT', `/sources/${missing}/home`, { itemIds: [] }], ['DELETE', `/sources/${missing}`],
     ['PUT', '/sources/order', {}], ['PUT', '/items/order', {}], ['POST', '/items', {}], ['PUT', `/items/${missing}`, {}], ['DELETE', `/items/${missing}`],
     ['POST', `/items/${missing}/value`, {}], ['POST', '/approve', {}], ['POST', '/reject', {}]];
   for (const [method, path, body] of routes) {
@@ -717,11 +724,11 @@ test('banks for the homepage: what visitors get', async () => {
   await pool.query('update price_sources set enabled = false where id = $1', [one]);
   assert.deepEqual((await tabs()).map((t: any) => t[0]), ['Two']);
   assert.deepEqual((await all()).map((t: any) => t[0]), ['Two', 'Three'], 'switched off is nowhere');
-  await pool.query('update price_items set on_home = false where id = $1', [usd]);
+  await pool.query('delete from price_home where item_id = $1', [usd]);
   assert.deepEqual(await tabs(), []);
 
   // By hand: in the tab of its bank, by any of its names, or in a new one at the end.
-  await pool.query('update price_items set on_home = true where id = $1', [usd]);
+  await share(usd);
   const typed = (item: string, sourceName: string, value: number, ago: number, sourceUrl?: string) => call('POST', `/items/${item}/value`, { value, selling: value + 1, asOf: day(ago), sourceName, ...(sourceUrl ? { sourceUrl } : {}) });
   await typed(gbp, 'National Bank', 220, 1);
   await typed(eur, 'national bank ', 190, 0, 'https://nbe.example/');
@@ -786,8 +793,8 @@ test('a typed price belongs to a bank: which one', async () => {
   await Promise.all([usd, eur].map((i) => type(i, { sourceName: 'Again at once' })));
   assert.deepEqual((await banks()).map((b: any) => b[0].toLowerCase()), ['one', 'two', 'new bank', 'at once', 'again at once']);
   assert.equal(new Set((await pool.query('select source_id from price_values where item_id = any($1)', [made.map((m) => m.id)])).rows.map((r) => r.source_id)).size, 1);
-  assert.deepEqual((await call('GET', '')).items.find((i: any) => i.id === usd).latest.map((l: any) => [Object.keys(l).join(), l.sourceId, l.value, l.selling]).slice(0, 2),
-    [['sourceId,value,selling,asOf', one, 162.2, 163], ['sourceId,value,selling,asOf', two, 161, 163]]);
+  assert.deepEqual((await call('GET', '')).items.find((i: any) => i.id === usd).latest.map((l: any) => [Object.keys(l).join(), l.sourceId, l.value, l.selling, l.typed]).slice(0, 2),
+    [['sourceId,value,selling,asOf,typed', one, 162.2, 163, true], ['sourceId,value,selling,asOf,typed', two, 161, 163, true]]);
 
   // Refused, and nothing is left behind.
   const rows = [await values(), await banks()];
@@ -803,6 +810,175 @@ test('a typed price belongs to a bank: which one', async () => {
   await call('DELETE', `/sources/${one}`);
   item = (await visitor.call('GET', '/api/prices'))[0].items.find((i: any) => i.id === usd);
   assert.deepEqual([item.price.sourceName, item.price.value], ['Two', 161]);
+});
+
+// What each bank shows on the homepage.
+const CODES = ['USD', 'EUR', 'GBP', 'AED', 'CNY', 'SAR', 'CHF'];
+const seven = async (over: object = {}) => {
+  const id: Record<string, string> = {};
+  for (const [i, code] of CODES.entries()) id[code] = await addItem(code, { position: i + 1, onHome: false, ...over });
+  return id;
+};
+const currency = (code: string, onHome: boolean, over: object = {}) => ({ kind: 'currency', name: `The ${code}`, code, unit: 'birr', decimals: 2, onHome, visible: true, ...over });
+/** For the admin: the codes of each bank. */
+const choices = async () => {
+  const { sources, items } = await call('GET', '');
+  return Object.fromEntries(sources.map((s: any) => [s.name, s.homeItems?.map((id: string) => items.find((i: any) => i.id === id).code).join(' ')]));
+};
+const ticked = async () => (await call('GET', '')).items.filter((i: any) => i.onHome).map((i: any) => i.code).join(' ');
+const choose = (source: string, itemIds: unknown) => call('PUT', `/sources/${source}/home`, { itemIds });
+/** For visitors: the items of the homepage, and what each bank shows. */
+const home = async () => {
+  const group = (await visitor.call('GET', '/api/homepage')).markets.find((m: any) => m.kind === 'currency');
+  if (!group) return null;
+  const code = Object.fromEntries(group.items.map((i: any) => [i.id, i.code]));
+  return [group.items.map((i: any) => i.code).join(' '), ...group.outlets.map((o: any) => `${o.name}: ${o.prices.map((p: any) => code[p.itemId]).join(' ')}`)];
+};
+
+test('every bank has its own currencies on the homepage', async () => {
+  const id = await seven();
+  const [one, two, stock] = [await addSource(), await addSource(TWO), await addSource('https://stock.example/', { kind: 'share', name: 'Stock' })];
+  await pool.query(`update price_sources set on_home = true where kind = 'currency'`);
+  const paper = await addItem('PAPER', { kind: 'share' });
+  for (const code of CODES) for (const bank of [one, two]) await addLive(id[code]!, bank, 100, 0);
+  assert.equal(await home(), null, 'nothing was chosen');
+
+  const pick = (...codes: string[]) => codes.map((c) => id[c]!);
+  assert.equal((await admin.send('PUT', `/api/admin/prices/sources/${one}/home`, { itemIds: pick('CNY', 'USD', 'EUR', 'GBP', 'AED') })).status, 204);
+  await choose(two, [...pick('SAR', 'CHF', 'USD'), id.USD!.toUpperCase()]);
+  assert.deepEqual(await choices(), { One: 'USD EUR GBP AED CNY', Two: 'USD SAR CHF', Stock: undefined });
+  assert.equal(await ticked(), 'USD EUR GBP AED CNY SAR CHF PAPER');
+  assert.deepEqual(await home(), ['USD EUR GBP AED CNY SAR CHF', 'One: USD EUR GBP AED CNY', 'Two: USD SAR CHF'], 'more than five together');
+  assert.deepEqual((await visitor.call('GET', '/api/prices'))[0].outlets.map((o: any) => o.prices.length), [7, 7], 'the page with all prices has all');
+
+  // Refused, and nothing changes.
+  for (const [source, ids, message] of [[one, Object.values(id).slice(0, 6), /At most 5/], [one, [missing], /no currency/], [one, [id.USD, paper], /no currency/], [one, ['x'], /list/], [one, undefined], [one, null],
+    [stock, [paper], /Only outlets of currencies/], [stock, [], /Only outlets of currencies/]] as const) await rejects(choose(source, ids), 'invalid', message);
+  await rejects(choose(missing, []), 'not_found');
+  await rejects(call('PUT', `/sources/${one}/home`, { itemIds: [], x: 1 }), 'invalid');
+  assert.deepEqual(await choices(), { One: 'USD EUR GBP AED CNY', Two: 'USD SAR CHF', Stock: undefined });
+
+  // The order of the items counts, and a hidden one keeps its place among the five but is not shown.
+  await call('PUT', '/items/order', { kind: 'currency', ids: pick('CHF', 'SAR', 'CNY', 'AED', 'GBP', 'EUR', 'USD') });
+  await call('PUT', `/items/${id.SAR}`, currency('SAR', true, { visible: false }));
+  assert.deepEqual([await choices(), await home()], [{ One: 'CNY AED GBP EUR USD', Two: 'CHF SAR USD', Stock: undefined }, ['CHF CNY AED GBP EUR USD', 'One: CNY AED GBP EUR USD', 'Two: CHF USD']]);
+  await choose(two, pick('SAR'));
+  assert.deepEqual(await home(), ['CNY AED GBP EUR USD', 'One: CNY AED GBP EUR USD'], 'a bank with nothing to show is left out');
+  // An old price is not shown in a tab, and a currency that only this bank has chosen goes with it.
+  await choose(two, pick('CHF'));
+  await pool.query('update price_values set day = day - 4 where source_id = $1', [two]);
+  assert.deepEqual(await home(), ['CNY AED GBP EUR USD', 'One: CNY AED GBP EUR USD']);
+  // Without a bank to show: what was chosen anywhere, at most five.
+  await pool.query('update price_sources set on_home = false');
+  assert.deepEqual(await home(), ['CHF CNY AED GBP EUR']);
+
+  // What is removed takes its choices along.
+  await call('DELETE', `/items/${id.CNY}`);
+  await call('DELETE', `/sources/${two}`);
+  assert.deepEqual([await choices(), await ticked()], [{ One: 'AED GBP EUR USD', Stock: undefined }, 'AED GBP EUR USD PAPER']);
+  await choose(one, []);
+  assert.deepEqual([await choices(), await home()], [{ One: '', Stock: undefined }, null]);
+});
+
+test('the homepage choice as the website from before sends it', async () => {
+  const id = await seven();
+  const [one, two] = [await addSource(), await addSource(TWO)];
+  await choose(one, [id.USD, id.EUR, id.GBP, id.AED, id.CNY]);
+  await choose(two, [id.USD, id.SAR]);
+  const put = (code: string, onHome: boolean, over: object = {}) => call('PUT', `/items/${id[code]}`, currency(code, onHome, over));
+  // The same value changes nothing, whatever else was changed.
+  await put('SAR', true, { name: 'Riyal', decimals: 3 });
+  await put('CHF', false, { visible: false });
+  assert.deepEqual(await choices(), { One: 'USD EUR GBP AED CNY', Two: 'USD SAR' });
+  await put('CHF', true);
+  assert.deepEqual(await choices(), { One: 'USD EUR GBP AED CNY', Two: 'USD SAR CHF' }, 'only where there is room');
+  await put('USD', false);
+  assert.deepEqual(await choices(), { One: 'EUR GBP AED CNY', Two: 'SAR CHF' });
+  await put('USD', true);
+  assert.deepEqual(await choices(), { One: 'USD EUR GBP AED CNY', Two: 'USD SAR CHF' });
+  // A new one without a price: everywhere with room. Without any room it is refused, and not made.
+  await call('POST', '/items', currency('NEW', true));
+  await call('POST', '/items', currency('OFF', false));
+  assert.deepEqual(await choices(), { One: 'USD EUR GBP AED CNY', Two: 'USD SAR CHF NEW' });
+  await choose(two, [id.USD, id.EUR, id.GBP, id.AED, id.CNY]);
+  await rejects(call('POST', '/items', currency('LATE', true)), 'invalid', /At most 5/);
+  await rejects(put('SAR', true), 'invalid', /At most 5/);
+  assert.ok(!(await call('GET', '')).items.some((i: any) => i.code === 'LATE'));
+
+  // The other kinds keep their one list of five.
+  const paper = (n: number, onHome = true) => ({ kind: 'share', name: `Paper ${n}`, code: '', unit: 'birr', decimals: 2, onHome, visible: true });
+  for (let n = 0; n < 5; n++) await call('POST', '/items', paper(n));
+  await rejects(call('POST', '/items', { ...paper(5), price: { value: 1, asOf: day(), sourceName: 'Me' } }), 'invalid', /At most 5 of a kind/);
+  const { id: sixth } = await call('POST', '/items', paper(6, false));
+  await rejects(call('PUT', `/items/${sixth}`, paper(6)), 'invalid', /At most 5 of a kind/);
+  const first = (await call('GET', '')).items.find((i: any) => i.name === 'Paper 0');
+  await call('PUT', `/items/${first.id}`, paper(0, false));
+  await call('PUT', `/items/${sixth}`, paper(6));
+  assert.equal((await call('GET', '')).items.filter((i: any) => i.kind === 'share' && i.onHome).length, 5);
+});
+
+test('what a new bank shows on the homepage', async () => {
+  const id = await seven();
+  // Before there is any bank, the choice is of the item, and the first bank takes it over.
+  await call('PUT', `/items/${id.EUR}`, currency('EUR', true));
+  await call('PUT', `/items/${id.USD}`, currency('USD', true));
+  assert.equal(await ticked(), 'USD EUR');
+  const form = (name: string, over: object = {}) => call('POST', '/sources', { kind: 'currency', name, url: `https://${name.toLowerCase()}.example/`, enabled: true, onHome: true, ...over });
+  await form('Alpha');
+  const { id: alpha } = (await call('GET', '')).sources[0];
+  await choose(alpha, [id.USD, id.CHF, id.SAR]);
+  await form('Beta', { url: '' });
+  await form('Goods', { kind: 'commodity', onHome: false });
+  assert.deepEqual(await choices(), { Alpha: 'USD SAR CHF', Beta: 'USD SAR CHF', Goods: undefined });
+
+  // By typing: that currency, and those typed later while there is room.
+  const type = (code: string, sourceName: string, ago = 0) => call('POST', `/items/${id[code]}/value`, { value: 100, asOf: day(ago), sourceName });
+  for (const code of CODES) await type(code, 'Typed');
+  await type('GBP', 'Alpha');
+  assert.deepEqual(await choices(), { Alpha: 'USD SAR CHF', Beta: 'USD SAR CHF', Typed: 'USD EUR GBP AED CNY', Goods: undefined }, 'a bank with a page is not changed');
+  assert.deepEqual((await home())!.slice(1), ['Typed: USD EUR GBP AED CNY']);
+  // Taken off by an admin: the next price does not bring it back.
+  const typed = (await call('GET', '')).sources.find((s: any) => s.name === 'Typed').id;
+  await choose(typed, [id.USD]);
+  await type('EUR', 'Typed', 1);
+  await type('EUR', 'Typed');
+  assert.equal((await choices()).Typed, 'USD');
+
+  // A new currency with its price: only at that bank, a known or a new one.
+  const make = (code: string, sourceName: string, onHome = true) => call('POST', '/items', { ...currency(code, onHome), price: { value: 5, asOf: day(), sourceName } });
+  await make('AAA', 'Alpha');
+  await make('BBB', 'Brand new');
+  await make('CCC', 'Typed', false);
+  assert.deepEqual(await choices(), { Alpha: 'USD SAR CHF AAA', Beta: 'USD SAR CHF', Typed: 'USD', 'Brand new': 'BBB', Goods: undefined });
+  await choose(alpha, [id.USD, id.EUR, id.GBP, id.AED, id.CNY]);
+  await rejects(make('DDD', 'Alpha'), 'invalid', /At most 5/);
+  assert.ok(!(await call('GET', '')).items.some((i: any) => i.code === 'DDD'));
+
+  // The last bank is replaced by another one: the choice stays.
+  for (const s of (await call('GET', '')).sources) if (s.name !== 'Alpha') await call('DELETE', `/sources/${s.id}`);
+  await call('DELETE', `/sources/${alpha}`);
+  await form('Gamma');
+  assert.deepEqual(await choices(), { Gamma: 'USD EUR GBP AED CNY' });
+});
+
+test('choices at the same moment', async () => {
+  const id = await seven();
+  const one = await addSource();
+  await pool.query('update price_sources set url = null');
+  const all = Object.values(id);
+  for (let round = 0; round < 5; round++) {
+    const [a, b] = [all.slice(0, 5), all.slice(2, 7)];
+    await Promise.all([choose(one, a), choose(one, b)]);
+    const now = (await call('GET', '')).sources[0].homeItems;
+    assert.ok([a, b].some((x) => x.join() === now.join()), 'one of the two, never a mix');
+  }
+  await choose(one, all.slice(0, 3));
+  const at = (sourceId: string) => ({ value: 5, asOf: day(), sourceId });
+  const answers = await Promise.allSettled([
+    ...all.slice(3).map((i) => call('POST', `/items/${i}/value`, at(one))),
+    ...['AAA', 'BBB', 'CCC'].map((code) => call('POST', '/items', { ...currency(code, true), price: at(one) })), call('PUT', `/items/${id.CHF}`, currency('CHF', true))]);
+  for (const a of answers) if (a.status === 'rejected') assert.equal(a.reason.code, 'invalid');
+  assert.equal((await call('GET', '')).sources[0].homeItems.length, 5);
 });
 
 test('a typed price and the page of its bank', async () => {
@@ -979,10 +1155,10 @@ test('the practice outlets of the preview work', async () => {
     assert.deepEqual(held(start), waiting);
     assert.deepEqual(start.items.filter((i) => !i.current).map((i) => i.code), ['KES', 'SIDAX']);
     const markets = await readMarkets(own.pool, true);
-    assert.deepEqual(markets.map((m) => [m.kind, m.items.length, m.total]), [['currency', 5, 9], ['commodity', 5, 5], ['share', 5, 7]]);
+    assert.deepEqual(markets.map((m) => [m.kind, m.items.length, m.total]), [['currency', 7, 9], ['commodity', 5, 5], ['share', 5, 7]]);
     const status = await run(one);
     const { outlets } = markets[0]!;
-    assert.deepEqual(outlets!.map((o) => [o.name, o.prices.length]), [['Bank One', 5], ['Bank Two', 5], ['Bank Four', 3], ['Bank Six', 1]]);
+    assert.deepEqual(outlets!.map((o) => [o.name, o.prices.length]), [['Bank One', 5], ['Bank Two', 4], ['Bank Four', 2], ['Bank Six', 1]]);
     assert.equal(status.problem, null);
     assert.deepEqual(held(status), waiting);
     assert.deepEqual(status.items.filter((i) => i.problem).map((i) => i.code), ['KES', 'SIDAX'], 'gold is only typed by hand');

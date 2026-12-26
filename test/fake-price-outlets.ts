@@ -74,6 +74,11 @@ export async function addPrices(db: Db) {
        ('currency', 'Practice Bank Four', 'Bank Four', true, '${BANK_FOUR}', true, 4, now(), now(), now() - interval '30 days'), ('currency', 'Practice Bank Five', 'Bank Five', false, '${BANK_FIVE}', true, 5, now(), now(), now() - interval '30 days'),
        ('currency', 'Practice Bank Six', 'Bank Six', true, null, true, 6, null, null, now() - interval '30 days'),
        ('commodity', 'Practice Goods', '', false, '${GOODS}', true, 1, now(), now(), now() - interval '30 days'), ('share', 'Practice Exchange', '', false, '${MARKET}', true, 1, now(), now(), now() - interval '30 days')`);
+  // Each bank has its own currencies on the homepage. The shilling is chosen at one, but has no price.
+  for (const [bank, codes] of [['One', 'USD EUR GBP AED CNY'], ['Two', 'USD EUR SAR CAD'], ['Closed', 'USD EUR'], ['Four', 'USD GBP KES'], ['Five', 'USD CHF JPY'], ['Six', 'GBP']] as const) {
+    await db.query(`insert into price_home (source_id, item_id) select s.id, i.id from price_sources s, price_items i where s.name = $1 and i.kind = 'currency' and i.code = any($2)`,
+      [`Practice Bank ${bank}`, codes.split(' ')]);
+  }
   await db.query(`update price_items set meaning_since = now() - interval '30 days'`);
   // Tomorrow, so that nobody is surprised by numbers that change while they look.
   await db.query(`update prices set last_run_at = now(), next_main_at = now() + interval '1 day', next_share_at = now() + interval '1 day'`);

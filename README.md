@@ -266,8 +266,11 @@ manages outlets and items in `/admin/prices`.
   15% (commodities, shares). Everything else goes live by itself. A rejected number is not offered again until the outlet gives another one.
 - **What is shown.** The first enabled outlet in the order with a price of the last 3 days, or else the newest price there is. For commodities and shares a typed price
   wins until an outlet has a newer day, so an item that no outlet has keeps it, with its date. Such an item gets no note that it was not found. Deleting an outlet also deletes what it said; switching it off keeps that.
-- **Several banks.** `outlets` of the currencies has one entry for each bank with a price of the last 3 days, in the outlets' order. `GET /api/prices` has every bank that is switched on and every visible currency. `GET /api/homepage` has only the banks with `on_home` and the
-  currencies chosen for the homepage. `short_name` is the bank's name in that small place.
+- **Several banks.** `outlets` of the currencies has one entry for each bank with a price of the last 3 days, in the outlets' order. `GET /api/prices` has every bank that is switched on and every visible currency. `GET /api/homepage` has only the banks with `on_home`,
+  each with its own currencies. `short_name` is the bank's name in that small place.
+- **Currencies of each bank on the homepage** are in `price_home`, at most 5 for each (`PUT /api/admin/prices/sources/:id/home`). A bank made with the form starts with those of the first bank.
+  A bank without a page gets a currency when its first price is typed, while there is room. A currency's `onHome` is worked out: chosen at any bank. Sending another value adds it to every bank with room, or removes it everywhere.
+  `price_items.on_home` is for commodities and shares. For currencies it only counts while there is no bank at all, and the first bank takes that choice over. Migration 013 gave every bank what the homepage had.
 - **Currencies by hand** belong to a bank: `sourceId`, or the `sourceName` compared with the names and short names of the banks. An unknown name makes a new bank without a page,
   which is never read. A typed price takes the place of what was read that day, and another reading of that day does not change it. A newer day does.
   Migration 012 moved the older typed prices of currencies to their banks in the same way.
@@ -282,6 +285,13 @@ manages outlets and items in `/admin/prices`.
   Use only these pages: `robots.txt` closes the site's API to automatic readers, and its free plan is not for commercial use.
 - **One round at a time**, also with several servers, through a row with an end time in `prices`. Switching automatic reading off ends an automatic round at once.
 - The board of figures and the Ankuaru dollar feed (Exchange rates, above) work as before.
+
+## No em dashes
+
+A rule of the owner: no text on any page has an em dash (U+2014, U+2015, or their HTML names). `withoutDashes` in `src/dashes.ts` puts a comma, a hyphen or nothing in its place, whatever fits.
+It works in both directions, in `src/http.ts`: `parse` cleans every form before it is checked, and `sendJson` cleans every answer, so texts from before the rule need no migration.
+Passwords, emails and tokens are never changed. An address keeps leading to the same page, so one can still contain the sign. Videos from the YouTube feed are cleaned when they are added, and
+drafts of the AI before they are stored, there also from an en dash with spaces around it. New answers must go through `json` or `sendJson`, never `res.json`. `test/dashes.test.ts` also reads the sources for the sign.
 
 ## Views
 

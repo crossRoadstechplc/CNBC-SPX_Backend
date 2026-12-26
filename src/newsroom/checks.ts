@@ -1,4 +1,5 @@
 // Compares a draft with its sources. The AI is not trusted: these checks find what an editor should look at.
+import { withoutDashes } from '../dashes.ts';
 
 export interface Source { name: string; url: string; title: string; text: string; published: number | null }
 
@@ -8,10 +9,11 @@ export const plain = (text: string) => text.normalize('NFKC').replace(/[\u2018\u
 
 const wordsOf = (text: string) => plain(text).match(/[\p{L}\p{N}]+(?:[.,'][\p{L}\p{N}]+)*/gu) ?? [];
 
-/** Whether these words stand in the source just like this. Very short ones prove nothing. */
+/** Whether these words stand in the source just like this. Very short ones prove nothing. The AI may not write em dashes, so a source counts without its own too. */
 export function isInSource(quote: string, source: Source): boolean {
   const wanted = plain(quote).replace(/^["'.\s]+|["'.,;:\s]+$/g, '');
-  return wordsOf(wanted).length >= 3 && plain(`${source.title}\n${source.text}`).includes(wanted);
+  const text = `${source.title}\n${source.text}`;
+  return wordsOf(wanted).length >= 3 && [text, withoutDashes(text, { en: true })].some((t) => plain(t).includes(wanted));
 }
 
 const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen',

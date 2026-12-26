@@ -1,4 +1,4 @@
-// Migrations 004, 009 and 011 on a database that is already in use.
+// Migrations 004, 009 and 011 to 013 on a database that is already in use.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ test('004 keeps every existing video, like and comment', async () => {
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments') };
 
-  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
+  assert.deepEqual(await migrate(url), ['004_editorial.sql', '005_rates.sql', '006_youtube_feed.sql', '007_members.sql', '008_views.sql', '009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql', '013_bank_currencies.sql']);
   assert.deepEqual(await migrate(url), []);
   const now = await read('content');
   assert.equal(now.length, 30);
@@ -74,7 +74,7 @@ test('009 keeps everything, guesses honest dates, and puts only unfinished YouTu
     insert into comments (content_id, author_id, author_name, body) select k.id, p.id, p.display_name, 'Hi' from content k, profiles p;`);
   const read = async (table: string) => (await pool.query(`select * from ${table} order by 1, 2`)).rows;
   const before = { content: await read('content'), likes: await read('likes'), comments: await read('comments'), homepage: await read('homepage') };
-  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql']);
+  assert.deepEqual(await migrate(url), ['009_newsroom.sql', '010_prices.sql', '011_no_samples.sql', '012_banks_on_home.sql', '013_bank_currencies.sql']);
   assert.deepEqual(await migrate(url), []);
 
   const now = await read('content');
@@ -166,7 +166,7 @@ test('011 deletes the samples and nothing else', async () => {
   const [before, kept] = [await counts(), await real()];
   assert.deepEqual([before.content, before.writers, before.terms, before.figures, kept.length], [2 + 39 + 2, 5, 21, 9 + 1 + 1, 3]);
 
-  assert.deepEqual(await migrate(url), ['011_no_samples.sql', '012_banks_on_home.sql']);
+  assert.deepEqual(await migrate(url), ['011_no_samples.sql', '012_banks_on_home.sql', '013_bank_currencies.sql']);
   assert.deepEqual(await migrate(url), []);
   assert.deepEqual(await counts(), { content: 3, writers: 1, terms: 1, figures: 2, figure_values: 1, likes: 4, comments: 4, article_terms: 1, article_figures: 1,
     // The real dollar, which the samples had put on some topics, is no sample.
@@ -231,7 +231,7 @@ test('012 puts the banks that are read on the homepage', async () => {
         join price_items i on i.code = x.code`);
   const others = async () => (await pool.query(`select v.id, v.source_id, v.typed_name, v.typed_url, v.value, v.selling, v.day::text, v.as_of, v.status, v.saved_at from price_values v join price_items i on i.id = v.item_id where i.kind <> 'currency' order by v.value`)).rows;
   const [unchanged, ids] = [await others(), (await pool.query('select id from price_values where typed_name is not null order by id')).rows];
-  assert.deepEqual(await migrate(url), ['012_banks_on_home.sql']);
+  assert.deepEqual(await migrate(url), ['012_banks_on_home.sql', '013_bank_currencies.sql']);
   assert.deepEqual((await pool.query('select name, on_home, short_name from price_sources order by kind, position')).rows.map(Object.values),
     [['Bank of Abyssinia', false, ''], ['Dashen Bank', true, ''], ['National Bank', true, ''], ['Other source', true, ''], ['Ethiopian Stock Market', false, '']]);
   assert.deepEqual((await pool.query(`select i.code, s.name, v.value, v.day::text as day, v.status, v.by_hand, v.read_at is not null as over, v.typed_url
@@ -245,5 +245,28 @@ test('012 puts the banks that are read on the homepage', async () => {
   assert.deepEqual(await others(), unchanged);
   assert.deepEqual((await pool.query('select name, url, enabled, position from price_sources where url is null order by position')).rows.map(Object.values), [['National Bank', null, true, 3], ['Other source', null, true, 4]]);
   await assert.rejects(pool.query(`update price_sources set on_home = true where kind = 'share'`), { code: '23514' });
+  await pool.end();
+});
+
+test('013 gives every bank the currencies that are on the homepage', async () => {
+  const { url, pool } = await ownDatabase('upgrade_currencies', false);
+  await pool.query('create table schema_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())');
+  for (const name of ['001_auth', '002_app', '003_youtube', '004_editorial', '005_rates', '006_youtube_feed', '007_members', '008_views', '009_newsroom', '010_prices', '011_no_samples', '012_banks_on_home'].map((n) => `${n}.sql`)) {
+    const sql = readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    await pool.query(sql);
+    await pool.query('insert into schema_migrations (name, checksum) values ($1, $2)', [name, createHash('sha256').update(sql).digest('hex')]);
+  }
+  // Six are ticked, which two admins at the same moment could do: visitors saw the first five of those that are visible and have a price.
+  await pool.query(`update price_items set on_home = code in ('EUR', 'GBP', 'AED', 'SAR', 'CHF', 'KES') where kind = 'currency'; update price_items set visible = false where code = 'EUR';
+    update price_sources set on_home = name = 'Dashen Bank' where kind = 'currency';
+    insert into price_sources (kind, name, on_home, position) values ('currency', 'By hand', true, 3);
+    insert into price_values (item_id, source_id, value, day, as_of, status) select i.id, s.id, 5, current_date, now(), 'live' from price_items i, price_sources s where i.kind = 'currency' and s.name = 'Dashen Bank' and i.code <> 'GBP'`);
+  const items = async () => (await pool.query('select * from price_items order by id')).rows;
+  const before = await items();
+  assert.deepEqual(await migrate(url), ['013_bank_currencies.sql']);
+  assert.deepEqual(await items(), before, 'a server from before can go on until the new one has started');
+  assert.deepEqual((await pool.query(`select s.name, string_agg(i.code, ' ' order by i.position) as codes from price_sources s left join price_home h on h.source_id = s.id left join price_items i on i.id = h.item_id
+    group by s.id order by s.kind, s.position`)).rows.map(Object.values),
+    [['Bank of Abyssinia', 'GBP AED SAR CHF KES'], ['Dashen Bank', 'GBP AED SAR CHF KES'], ['By hand', 'GBP AED SAR CHF KES'], ['Ethiopian Stock Market', null]]);
   await pool.end();
 });
