@@ -10,6 +10,7 @@ const MINUTE = 60_000;
 export const LIMITS = {
   all: [600, MINUTE],
   signIn: [30, 5 * MINUTE],
+  sitePass: [10, 5 * MINUTE],
   like: [240, MINUTE],
   comment: [20, MINUTE],
   share: [30, MINUTE],

@@ -18,6 +18,7 @@ import { createPrices, type Prices } from './prices/prices.ts';
 import { priceAdminRoutes, priceRoutes } from './prices/routes.ts';
 import { createRates, ratesAdminRoutes, ratesRoutes, type Rates } from './rates.ts';
 import { createSessions } from './session.ts';
+import { siteLock } from './site-lock.ts';
 import { createStorage, typeOf } from './storage.ts';
 import { viewRoutes, type ViewOptions } from './views.ts';
 import { createYouTubeFeed, youtubeFeedRoutes, type YouTubeFeed } from './youtube-feed.ts';
@@ -79,6 +80,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   });
 
   // Pages of the API itself, not calls from the web app, so they have their own check, limit and error page.
+  // In front of the lock too: the owner of the channel only has a link, and that link opens nothing else.
   app.use('/api/youtube', youtube.publicRoutes());
 
   app.use(originGuard(config));
@@ -103,6 +105,7 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
     res.set('Cache-Control', 'no-store');
     next();
   });
+  if (config.sitePassword) app.use('/api', siteLock(config.sitePassword, limit));
   app.use('/api', sessions.routes(limit));
   app.use('/api', contentRoutes(db, sessions, storage, limit));
   app.use('/api', viewRoutes(config, db, sessions, limit, options.views));

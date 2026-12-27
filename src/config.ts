@@ -30,6 +30,8 @@ export interface Config {
   /** For drafting articles from outlets (src/newsroom/). Null: no drafting, whatever the admins' switch says. */
   geminiApiKey: string | null;
   aiModel: string;
+  /** One password for the whole site while it is not public (src/site-lock.ts). Null: no lock. Never logged. */
+  sitePassword: string | null;
   s3: { bucket: string; endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
   uploadsDir: string;
 }
@@ -119,6 +121,10 @@ export function loadConfig(env: Env = process.env): Config {
   // It is sent as a header, which allows no such characters. The message must not repeat it.
   if (geminiApiKey && !/^[\x21-\x7e]+$/.test(geminiApiKey)) problems.push('GEMINI_API_KEY contains characters that no key has.');
 
+  const sitePassword = get('SITE_PASSWORD') ?? null;
+  // The message must not repeat it.
+  if (sitePassword && sitePassword.length < 10) problems.push('SITE_PASSWORD must be at least 10 characters, or empty for a site without a password.');
+
   const s3Names = ['S3_BUCKET', 'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const;
   const s3Values = s3Names.map(get);
   const hasS3 = s3Values.every(Boolean);
@@ -140,6 +146,7 @@ export function loadConfig(env: Env = process.env): Config {
     ratesUrl,
     geminiApiKey,
     aiModel,
+    sitePassword,
     s3: hasS3 ? { bucket: bucket!, endpoint: endpoint!, region: region!, accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! } : null,
     uploadsDir: get('UPLOADS_DIR') ?? 'uploads',
   };

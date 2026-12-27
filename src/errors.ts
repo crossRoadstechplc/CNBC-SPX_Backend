@@ -1,10 +1,12 @@
 import { isAPIError } from 'better-auth/api';
 
 /** The same codes as ApiErrorCode in the app's src/lib/types.ts. */
-export type ErrorCode = 'unauthorized' | 'forbidden' | 'not_found' | 'invalid' | 'rate_limited' | 'blocked' | 'unknown';
+export type ErrorCode = 'unauthorized' | 'forbidden' | 'not_found' | 'invalid' | 'rate_limited' | 'blocked' | 'unknown' | 'wrong_password' | 'site_locked';
 
 const STATUS: Record<ErrorCode, number> = {
   unauthorized: 401, forbidden: 403, not_found: 404, invalid: 400, rate_limited: 429, blocked: 403, unknown: 500,
+  // Of the lock around the whole site (site-lock.ts), which has nothing to do with accounts.
+  wrong_password: 401, site_locked: 401,
 };
 
 /** An error whose message is safe to show to people. */

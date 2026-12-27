@@ -119,6 +119,7 @@ Each draft uses about 250 of the 10,000 units that Google gives a project per da
 | `YOUTUBE_CHANNEL_ID` | Optional: the only channel whose captions are read and whose new videos are added. Default: CNBC Africa - SPX |
 | `YOUTUBE_NEW_VIDEOS` | `private` (default on Render), `public` or `off`; see New videos from YouTube |
 | `SUPERADMIN_EMAILS` | Optional: who manages people and admins; see Superadmins and members |
+| `SITE_PASSWORD` | Optional: locks the whole site; see Password for the whole site |
 | `GEMINI_API_KEY` | Optional: lets an AI draft articles from news outlets; see Newsroom |
 | `AI_MODEL` | Optional: another Gemini model than `gemini-helium` |
 | `RATES_URL` | Optional: another address for exchange rates, or `off` |
@@ -144,6 +145,19 @@ app and the API then share a domain (`example.com` and `api.example.com`), set `
 
 **Search engines.** Every answer of the API has the header `X-Robots-Tag: noindex` (`src/app.ts`), also after the launch. So files that the API itself serves stay out of image and
 video search, unless the header is lifted for them. Article pictures are links to other websites, which this does not reach.
+
+## Password for the whole site
+
+While the site is private, everybody needs one shared password. `SITE_PASSWORD` switches this on (`src/site-lock.ts`). It has nothing to do with accounts: members and admins need both.
+
+- **Set.** Choose at least 10 characters, better a few random words. Put the same value in Render (**Environment**) and in Vercel (**Settings > Environment Variables**), and deploy both.
+  Never write it into a file of the repository. Spaces at its ends do not count.
+- **Change.** Replace it in both places and deploy both. Everybody has to enter the new one, because the old passes stop working at once. Do this when it has reached the wrong people.
+- **Remove at launch.** First let the website run without its lock (`SITE_LOCKED=false` there), then delete the value in Render. Until then the website still needs it for its own calls.
+
+`POST /api/site-pass` gives a pass for 30 days, at most 10 tries in 5 minutes for each network address. All other calls below `/api` need it in the header `X-Site-Pass`. Only these are open: `/live` and `/health`
+(Render and keep-awake services), `/media` (links that are signed and expire), the pages for the YouTube channel's owner, and the browser's way to Google and back. The mobile apps cannot be used while
+the lock is on, unless they send a pass too.
 
 ## How sessions work
 

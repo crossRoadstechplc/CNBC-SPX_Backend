@@ -50,7 +50,7 @@ export function originGuard(config: Config): RequestHandler {
       if (req.method === 'OPTIONS') {
         res.set({
           'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE',
-          'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+          'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Site-Pass',
           'Access-Control-Max-Age': '600',
         });
         res.status(204).end();

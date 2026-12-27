@@ -1,8 +1,9 @@
 // A local copy of the whole API with sample content, for working on the web pages and the CMS.
 //   node test/preview.ts         starts it on http://localhost:4100 and keeps running; test/PREVIEW.md has the logins
 //   node test/preview.ts real-rates   the same, with exchange rates from the real service instead of a copy of one answer
+//   SITE_PASSWORD=practice-password-1 node test/preview.ts   the same, with the password for the whole site on
 //   node test/preview.ts stop    stops it and removes its database
-// It has its own throwaway Postgres and reads no settings, so it cannot reach the live database or Google.
+// It has its own throwaway Postgres and reads no other settings, so it cannot reach the live database or Google.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
@@ -12,6 +13,7 @@ import { createPool, type Db } from '../src/db.ts';
 import { createNewsroom } from '../src/newsroom/newsroom.ts';
 import { createPrices } from '../src/prices/prices.ts';
 import { createRates } from '../src/rates.ts';
+import { makePass } from '../src/site-lock.ts';
 import { applySuperAdmins } from '../src/members.ts';
 import { createYouTubeFeed } from '../src/youtube-feed.ts';
 import { addSamples } from './samples/add.ts';
@@ -76,7 +78,9 @@ async function fill(db: Db) {
     `insert into content (title, synopsis, source, youtube_id) values ('Private video, only for admins', 'Not public yet.', 'youtube', '_HumeUBj2Ls')`);
   for (const person of [ADMIN, MEMBER, SUPER, BANNED]) {
     const answer = await fetch(`${URL_}/api/session/sign-up`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGINS[0]! }, body: JSON.stringify(person) });
+      method: 'POST', headers: {
+        'Content-Type': 'application/json', Origin: ORIGINS[0]!,
+        ...(config.sitePassword ? { 'X-Site-Pass': makePass(config.sitePassword, Math.floor(Date.now() / 1000) + 600) } : {}) }, body: JSON.stringify(person) });
     if (!answer.ok) throw new Error(`Could not make ${person.email}: ${await answer.text()}`);
   }
   await db.query('update profiles set is_admin = true where id in (select id from "user" where email = any($1))', [[ADMIN.email, SUPER.email]]);
@@ -107,7 +111,7 @@ const realRates = process.argv[2] === 'real-rates';
 const config = loadConfig({
   RATES_URL: realRates ? '' : (await startFakeRates()).url,
   DATABASE_URL: url, AUTH_SECRET: 'only-for-the-preview-on-this-computer', API_URL: URL_, PORT: String(PORT),
-  APP_URL: ORIGINS[0], WEB_ORIGINS: ORIGINS.slice(1).join(','), SESSION_TRANSPORT: 'bearer', UPLOADS_DIR: 'uploads/preview',
+  APP_URL: ORIGINS[0], WEB_ORIGINS: ORIGINS.slice(1).join(','), SESSION_TRANSPORT: 'bearer', SITE_PASSWORD: process.env.SITE_PASSWORD, UPLOADS_DIR: 'uploads/preview',
 });
 const rates = createRates(config, db);
 // A stand-in for YouTube. Opening /new, /fail or /work on it changes what the next check finds.
@@ -176,6 +180,8 @@ These logins exist only in this preview, on this computer:
 | Admin | ${ADMIN.email} | ${ADMIN.password} |
 | Member | ${MEMBER.email} | ${MEMBER.password} |
 | Banned member | ${BANNED.email} | ${BANNED.password} |
+
+Password for the whole site: ${config.sitePassword ? 'ON, with the SITE_PASSWORD that the preview was started with. Give the website the same value.' : 'off. To switch it on, start with SITE_PASSWORD set to at least 10 characters.'}
 
 Good to know:
 - 70 invented people without a login fill the list of members. Only the superadmin can open it.
