@@ -142,6 +142,9 @@ uploads with a clear message. YouTube items always work. The bucket must be priv
 **When the web app gets its own address**, set `APP_URL` to it, so that `http://localhost:8081` is no longer allowed. If the web
 app and the API then share a domain (`example.com` and `api.example.com`), set `API_URL` and `SESSION_TRANSPORT=cookie`.
 
+**Search engines.** Every answer of the API has the header `X-Robots-Tag: noindex` (`src/app.ts`), also after the launch. So files that the API itself serves stay out of image and
+video search, unless the header is lifted for them. Article pictures are links to other websites, which this does not reach.
+
 ## How sessions work
 
 - `cookie` (default): the browser gets an `HttpOnly`, `SameSite=Lax` cookie, `Secure` over https. Scripts never see the session.

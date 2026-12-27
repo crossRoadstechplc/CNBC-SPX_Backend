@@ -55,6 +55,11 @@ export async function createApp(config: Config, db: Db, options: AppOptions = {}
   app.set('trust proxy', typeof config.trustProxy === 'number' ? config.trustProxy : false);
   app.set('query parser', 'simple');
   app.use(helmet());
+  // Nothing here is a page for search results, also after the website's launch. A robots.txt would keep crawlers from ever reading this.
+  app.use((_req, res, next) => {
+    res.set('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet');
+    next();
+  });
 
   // Says only that the server runs. Render's checks and any keep-awake service use this one, because /health
   // queries the database and would never let Neon go to sleep.

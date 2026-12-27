@@ -72,6 +72,21 @@ test('a video plays only while its content is public, or for admins', async () =
   for (const p of everyone) await rejects(p.videoUrl(content.id), 'not_found');
 });
 
+test('every answer keeps search engines away', async () => {
+  const videoPath = await upload();
+  const content = await admin.create(uploadInput(videoPath));
+  track.content(content.id);
+  const post = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' };
+  for (const [url, status, init] of [
+    [`${server.url}/live`, 200], [`${server.url}/api/content`, 200], [await admin.videoUrl(content.id), 200], [`${server.url}/media/x`, 404], [`${server.url}/nothing`, 404],
+    [`${server.url}/api/session/sign-in`, 400, post], [`${server.url}/api/admin/content`, 401], [`${server.url}/api/youtube/connect/x`, 404],
+  ] as [string, number, RequestInit?][]) {
+    const res = await fetch(url, init);
+    assert.deepEqual([res.status, res.headers.get('x-robots-tag')], [status, 'noindex, nofollow, noarchive, nosnippet'], url);
+    await res.arrayBuffer();
+  }
+});
+
 test('an expired link is refused', async (t) => {
   const videoPath = await upload();
   const content = await admin.create(uploadInput(videoPath));

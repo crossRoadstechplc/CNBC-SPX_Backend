@@ -25,7 +25,6 @@ export function sendPage(res: Response, status: number, title: string, body: str
   res.status(status).set({
     'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${STYLE_HASH}'; form-action 'self' ${googleOrigin}; base-uri 'none'; frame-ancestors 'none'`,
     'Referrer-Policy': 'no-referrer',
-    'X-Robots-Tag': 'noindex, nofollow',
     'Cache-Control': 'no-store',
   }).type('html').send(`<!doctype html>
 <html lang="en">
